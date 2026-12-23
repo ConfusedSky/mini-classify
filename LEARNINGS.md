@@ -442,6 +442,17 @@ notes at the bottom are amended in place. Open work is tracked separately in
   a worse head for mixing**: a regression's vectors are too alike and crowd
   `/similar`, until the offset is shifted to match the target's mean length on
   held-out models. The front view changes for 30%.
+  that but **does not lower the reverse-order floor**, which is mostly dither
+  stepped once per frame.
+- [Our own Filament module](docs/learnings/2026-12-22-our-own-filament-module.md)
+  — no cache read; `sample60`, `lib120` and the 602-file local library, 8 views
+  at 512 px. **The render child goes from 917 to 257 ms a model under load**
+  (`lib120`, balanced, one run each, stacked on the one-upload change), the whole
+  run only 1.11x because the 4060 binds, and 1.27x once merged with the changes
+  that speed the parent up. Views differ from Open3D's by a median
+  1.8e-06, against 6.8e-04 for the same renderer in another order; geometry
+  scores are bit-identical on 602/602. Why order matters: Filament's dithering
+  draws from one generator per engine, once a frame.
 
 ## Evergreen notes
 

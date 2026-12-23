@@ -260,7 +260,7 @@ def build_tiles(labels=None, render_px=2048):
             # arrays out of the renderer, PIL in on the way to disk (rig docstring)
             for p, im in zip(tiles[l["stem"]], rig.pose_sheet_tiles(r, lm)):
                 Image.fromarray(im).save(p)
-            geo[l["stem"]] = [float(x) for x in np.asarray(P.up_axis_scores(lm.mesh))]
+            geo[l["stem"]] = [float(x) for x in np.asarray(P.up_axis_scores(lm.tris))]
             print(f"  [{n}/{len(todo)}] {l['stem']}", flush=True)
         geo_file.write_text(json.dumps(geo, indent=1))
     # geo comes back as an array, not the cached JSON list — pose.combine_up_scores

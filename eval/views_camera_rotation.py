@@ -67,10 +67,14 @@ from src.pose import rotation_to_z_up, view_angles
 from src.renderer import Renderer, orbit_camera
 
 
+# The toggles below are Open3D's, so this has to be its scene.
+os.environ["MINI_RENDERER"] = "open3d"
+
+
 def configure(r, arm):
-    view = r._renderer.scene.view
+    view = r.scene._renderer.scene.view
     view.set_post_processing(arm == "default")
-    r._renderer.scene.scene.enable_indirect_light(arm != "noibl")
+    r.scene._renderer.scene.scene.enable_indirect_light(arm != "noibl")
 
 
 def render_camera_path(r, lm, index, up, angles):
@@ -87,22 +91,21 @@ def render_views_path(r, lm, index, up):
     return np.stack(r.views(lm, index, up))
 
 
-def render_mesh_path(r, mesh, up, angles):
+def render_mesh_path(r, lm, up, angles):
     """The reference: mesh.rotate + render_views' framing + plain cams."""
-    rm = o3d.geometry.TriangleMesh(mesh)                  # copy; keep original
+    rm = o3d.geometry.TriangleMesh(
+        o3d.utility.Vector3dVector(lm.tris.reshape(-1, 3).astype(float)),
+        o3d.utility.Vector3iVector(np.arange(3 * len(lm.tris)).reshape(-1, 3)))
     rm.rotate(rotation_to_z_up(np.asarray(up, dtype=float)), center=(0, 0, 0))
-    scene = r._renderer.scene
-    if r._visible is not None:                            # hide the resident
-        scene.show_geometry(r._visible, False)            # geometry so only
-        r._visible = None                                 # the copy renders
-    scene.add_geometry("__ref__", rm, r._material)
+    r.scene.add("__ref__", loader.from_open3d(rm))
+    r.scene.show("__ref__")                               # hides the resident
     bounds = rm.get_axis_aligned_bounding_box()
     center = np.asarray(bounds.get_center(), dtype=float)
     radius = float(np.linalg.norm(bounds.get_extent()) * 1.4)
     cams = [(center, *orbit_camera(center, radius, az, elev))
             for az, elev in angles]
     images = np.stack(r._shoot(cams))
-    scene.remove_geometry("__ref__")
+    r.scene.remove("__ref__")
     return images
 
 
@@ -121,8 +124,8 @@ def one_case(r, lm, index, up, angles):
     cam3 = render_camera_path(r, None, index, up, angles)  # re-show repeat
     new1 = render_views_path(r, lm, index, up)            # production, cold
     new2 = render_views_path(r, None, index, up)          # residency hit
-    ref1 = render_mesh_path(r, lm.mesh, up, angles)
-    ref2 = render_mesh_path(r, lm.mesh, up, angles)
+    ref1 = render_mesh_path(r, lm, up, angles)
+    ref2 = render_mesh_path(r, lm, up, angles)
     cam_max, cam_frac, _ = delta(cam2, ref1)
     new_max, new_frac, new_px = delta(new1, ref1)
     rep_max, _, rep_px = delta(new1, new2)
@@ -199,7 +202,7 @@ def main():
     new1 = render_views_path(r, lm, 30_001, up)
     new2 = render_views_path(r, None, 30_001, up)
     cam1 = render_camera_path(r, None, 30_001, up, angles)
-    ref1 = render_mesh_path(r, lm.mesh, up, angles)
+    ref1 = render_mesh_path(r, lm, up, angles)
     noise_max, noise_frac, _ = delta(new1, new2)
     cvm_max, cvm_frac, _ = delta(cam1, ref1)
     vvm_max, vvm_frac, _ = delta(new1, ref1)

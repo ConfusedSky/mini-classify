@@ -83,6 +83,20 @@ the first run the directory argument is usually optional.
 .venv/bin/python -m pytest tests/ -q                                   # the suite
 ```
 
+**Build the Filament module once per machine** (optional; the render child is
+about twice as fast with it):
+
+```
+.venv/bin/python build_filament.py    # g++, and a 20 MB download the first time
+```
+
+It compiles `src/filament_scene.cpp` against the Filament that Open3D 0.19 is
+built from, into `~/.cache/mini-classify/filament`, which every worktree shares.
+The file's name is a digest of the source and of the Open3D wheel, so after an
+edit to the source or a new wheel the child finds no module, says `Drawing with
+Open3D, about twice as slow: …`, and draws the same images through Open3D until
+the script is run again. `MINI_RENDERER=open3d` asks for Open3D, to compare.
+
 Stop a backgrounded server with `fuser -k <port>/tcp` — `pkill -f
 serve_api.py` also matches the shell running it, and kills the command it is
 part of.
@@ -177,7 +191,7 @@ against a scratch cache, not the project's entry point.
   over a bare interpreter's 48, never the total; and **a deferred import only
   fixes anything when the function's own signature already implies the
   dependency** — otherwise it moves the cost onto callers instead of removing
-  it. `up_axis_scores(mesh)` qualifies (you cannot hold an Open3D mesh without
+  it. A function taking an Open3D mesh qualifies (you cannot hold one without
   open3d); a helper returning a *string* from a torch-owning module did not,
   and charged 836 modules to every tool that built an argument parser. The
   numbers, the decomposition that redirected the fix, and the third failure

@@ -323,8 +323,10 @@ it with a plain function call:
 @dataclass
 class LoadedMesh:
     file: Path
-    mesh: o3d.geometry.TriangleMesh
+    tris: np.ndarray               # (n, 3, 3) float32, three corners a triangle
     nbytes: int                    # feeds ResidentMesh accounting
+    normals: np.ndarray | None     # one a corner; None when every corner takes
+                                   # its own triangle's, which a binary STL's do
 
 # loader.get(file) -> LoadedMesh   (prefetch, if any, hidden behind it)
 # renderer consumes LoadedMesh and owns upload, framing, residency
@@ -706,7 +708,7 @@ the parent holds `AHEAD` forwards itself; see the 2026-12-22 learnings entry.)
 ```python
 @dataclass
 class ResidentMesh:
-    mesh: o3d.geometry.TriangleMesh  # host-side, NEVER mutated — retaining it
+    mesh: LoadedMesh               # host-side, NEVER mutated — retaining it
                                    # is what saves the parse+load on a hit
     center: np.ndarray             # of the mesh as loaded; both passes frame on it
     radius: float                  # the pose tiles' orbit

@@ -5,6 +5,7 @@ orchestrates; this module never imports classify_stls (no rendering / model
 code here) — the scorers here take embeddings as arguments and never load a
 model."""
 import base64
+import functools
 import io
 import json
 import os
@@ -25,6 +26,7 @@ UP_CANDIDATES = [np.array(u, dtype=float) for u in
 
 ABS_SCORE_FLOOR = 0.02  # best flat-base score below this = "no print base found"
 SAMPLE_SEED = 0
+AREA_CHUNK = 16_384     # triangles at a time in `_twice_areas`, to stay in cache
 
 # Escalate to the VLM when the *ensemble* is unsure, not when geometry is.
 # 0.45 was picked on the `orig` set and read on the holdout (21/21 there, 43/44
@@ -218,28 +220,63 @@ class Pose:
         return d
 
 
-def up_axis_scores(mesh, n_samples=4000):
+@functools.lru_cache
+def _sample_draws(n_points, per_point):
+    """Uniform doubles in [0, 1), (n_points, per_point), off SAMPLE_SEED.
+
+    Open3D's stream, so that `up_axis_scores` samples the points its
+    `sample_points_uniformly` would: an mt19937, two 32-bit words to a double,
+    the low word first (libstdc++'s `generate_canonical`)."""
+    words = np.frombuffer(
+        np.random.RandomState(SAMPLE_SEED).bytes(8 * n_points * per_point), "<u4")
+    low, high = words.reshape(-1, 2).T.astype(np.float64)
+    return ((low + high * 2.0 ** 32) / 2.0 ** 64).reshape(n_points, per_point)
+
+
+def _twice_areas(tris):
+    """Twice each triangle's area. Written out rather than `np.cross`, which
+    takes several times as long, and summed in the order Eigen sums, so that
+    the last bit agrees with Open3D's."""
+    out = []
+    for i in range(0, len(tris), AREA_CHUNK):
+        a, b, c = tris[i:i + AREA_CHUNK].astype(np.float64).transpose(1, 2, 0)
+        (px, py, pz), (qx, qy, qz) = a - b, a - c
+        x, y, z = py * qz - pz * qy, pz * qx - px * qz, px * qy - py * qx
+        out.append(np.sqrt(x * x + (y * y + z * z)))
+    return np.concatenate(out)
+
+
+def up_axis_scores(tris, n_samples=4000):
     """Flat print-base evidence per candidate up: the fraction of sampled
     surface that is both in the bottom 2% height slab and facing down.
+    `tris` is (n, 3, 3), three corners a triangle.
 
     Seeded, because the winner can rest on ~30 of the 4000 points and an
     unseeded draw moves picks between runs on identical input — which would
-    make the pose cache irreproducible and the ensemble below unstable."""
-    # The only open3d in this module, and the reason it is deferred: importing
-    # it at module scope charged 2596 modules to everything that imports
-    # `pose`, including the read-only tools that only want the cache functions
-    # — `embed_store` -> `cluster_models` paid for a rendering library to load
-    # `.npy` files. Deferring an import usually just moves the cost to the
-    # caller (see `DEFAULT_MODEL`, which had to move rather than defer); it is
-    # genuinely free *here* because every caller of this function passes a
-    # mesh, and you cannot hold an Open3D mesh without having imported open3d.
-    # The argument type already implies the import.
-    import open3d as o3d
+    make the pose cache irreproducible and the ensemble below unstable.
 
-    o3d.utility.random.seed(SAMPLE_SEED)
-    pcd = mesh.sample_points_uniformly(n_samples, use_triangle_normal=True)
-    pts = np.asarray(pcd.points)
-    normals = np.asarray(pcd.normals)
+    The points are the ones Open3D's sampler draws at that seed, found without
+    building an Open3D mesh: every score in an existing pose cache came from
+    them, and other points would be a `POSE_CACHE_VERSION` bump."""
+    if len(tris) == 1:                  # nothing to choose, and no draw spent
+        r1, r2 = _sample_draws(n_samples, 2).T
+        picked = np.zeros(n_samples, dtype=int)
+    else:
+        r1, r2, pick = _sample_draws(n_samples, 3).T
+        # A mesh with no area or a non-finite corner gives NaN throughout, and
+        # then the first triangle every time, as it does in Open3D.
+        with np.errstate(invalid="ignore", over="ignore"):
+            share = _twice_areas(tris) * 0.5
+            upto = np.cumsum(share / np.cumsum(share)[-1])
+        upto[-1] = 1.0
+        picked = np.searchsorted(upto, pick)
+    a, b, c = tris[picked].astype(np.float64).transpose(1, 0, 2)
+    root = np.sqrt(r1)[:, None]
+    r2 = r2[:, None]
+    pts = (1 - root) * a + root * (1 - r2) * b + root * r2 * c
+    normals = np.cross(b - a, c - a)
+    length = np.linalg.norm(normals, axis=1, keepdims=True)
+    normals = np.divide(normals, length, out=np.zeros_like(normals), where=length > 0)
     scores = []
     for up in UP_CANDIDATES:
         h = pts @ up
@@ -261,9 +298,9 @@ def rank_up_scores(scores):
     return int(order[0]), (runner / best if best > 0 else 1.0), best
 
 
-def detect_up_axis(mesh, n_samples=4000):
+def detect_up_axis(tris, n_samples=4000):
     """Geometry-only up axis. Returns (up, ratio, best_score)."""
-    idx, ratio, best = rank_up_scores(up_axis_scores(mesh, n_samples))
+    idx, ratio, best = rank_up_scores(up_axis_scores(tris, n_samples))
     return UP_CANDIDATES[idx], ratio, best
 
 

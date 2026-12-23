@@ -78,7 +78,7 @@ def main():
     def ensemble(f, fns):
         """geometry + tiles once, then one (idx, margin) per tower in fns."""
         loaded = rig.load(f)
-        geo = pose.up_axis_scores(loaded.mesh)
+        geo = pose.up_axis_scores(loaded.tris)
         grid = rig.pose_tiles(renderer, loaded)
         flat = [im for row in grid for im in row]
         inputs = processor(images=flat, return_tensors="pt").to(device)

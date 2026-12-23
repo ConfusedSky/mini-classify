@@ -154,7 +154,7 @@ def resolve_pose_vlm(args):
     key is readable, and only then the question (`_confirm_degraded`). The
     explicit choices are unchanged in shape — `gemini` and `glm` are errors if
     unavailable, `off` is silent."""
-    from src import pose        # module-local: pose pulls open3d (docstring)
+    from src import pose        # module-local: pose pulls numpy (docstring)
     backend = args.pose_vlm
     if backend == "off":
         return None
@@ -266,7 +266,7 @@ def resolve_pose_vlm(args):
 
 
 def main():
-    # Both pull open3d/numpy (`pose` transitively, `renderer` directly), and
+    # `pose` pulls numpy and `renderer` pulls open3d, and
     # neither is wanted at module scope — see the docstring.
     from src import pose
     from src.renderer import RENDER_FORMATS

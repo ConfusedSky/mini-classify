@@ -34,6 +34,7 @@ Usage:
 import argparse
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -47,13 +48,16 @@ from src import pose
 from src.cachedir import add_cache_args, apply_run_params
 from src.embedder import as_tensor
 
+# The toggles below are Open3D's, so this has to be its scene.
+os.environ["MINI_RENDERER"] = "open3d"
+
 PINNED = ("32mm_Pipe5",)
 
 
 def configure(r, arm):
     """Filament view flags, reached through the production Renderer's own
     OffscreenRenderer — the arms are exactly the toggles review V1 tested."""
-    view = r._renderer.scene.view
+    view = r.scene._renderer.scene.view
     if arm in ("nopost", "noaa"):
         view.set_post_processing(False)
     else:
@@ -111,7 +115,7 @@ def main():
     rows = []
     for p, c in picks.items():
         lm = rig.load(Path(p))
-        geo = pose.up_axis_scores(lm.mesh)       # seeded — computed once
+        geo = pose.up_axis_scores(lm.tris)       # seeded — computed once
         per_arm = {}
         for arm in arms:
             configure(renderer, arm)

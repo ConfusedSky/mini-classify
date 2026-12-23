@@ -116,7 +116,7 @@ def roundtrip_child(work, size, views, elevations, out_q, pose_q, inflight):
         t0 = time.perf_counter()
         try:
             lm, slot = rig.load(Path(f)), rig.index()
-            geo = pose.up_axis_scores(lm.mesh)
+            geo = pose.up_axis_scores(lm.tris)
             grid = rig.pose_tiles(renderer, lm, index=slot)
         except Exception as e:
             out_q.put(("error", i, Path(f).name, str(e)))

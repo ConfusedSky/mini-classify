@@ -77,11 +77,11 @@ def capture(args):
     order = range(len(files))
     for i in reversed(order) if args.reverse else order:
         lm = loader.get(files[i])
-        out["verts"][i] = len(lm.mesh.vertices)
+        out["verts"][i] = 3 * len(lm.tris)
         if args.sample == "pilot":
             up = ups[str(files[i].relative_to(args.data / "library"))]
         else:
-            geo = out["geo"][i] = pose.up_axis_scores(lm.mesh)
+            geo = out["geo"][i] = pose.up_axis_scores(lm.tris)
             up = pose.UP_CANDIDATES[int(np.argmax(geo))]
             out["tiles"][i] = embed([t for row in renderer.pose_tiles(lm, i) for t in row])
         if args.sample != "labels":

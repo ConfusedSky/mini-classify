@@ -48,7 +48,7 @@ def grid(model, px, labels):
     for l in labels:
         lm = rig.load(l["path"])
         tiles = rig.pose_tiles(r, lm)
-        geo.append(pose.up_axis_scores(lm.mesh))
+        geo.append(pose.up_axis_scores(lm.tris))
         up = lambda v: pose.upright_scores(v, e.up_T, e.down_T).reshape(6, -1).mean(1)
         full.append(up(rig.embed(e, [t for row in tiles for t in row])))
         first = np.stack([row[0] for row in tiles])

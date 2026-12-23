@@ -16,7 +16,7 @@ import open3d as o3d
 import pytest
 
 from src import render_child
-from src.loader import LoadedMesh
+from src.loader import from_open3d
 from src.messages import (ChildStages, EmbedRenderTask, EmbedViews, EndOfInput,
                           Failure, PoseRenderTask, PoseTiles, Release,
                           Rendered, RenderConfig)
@@ -27,8 +27,7 @@ POSE = Pose(up=(0.0, 0.0, 1.0), confidence=0.9, source="geometry", v=4)
 CFG = RenderConfig(render_size=64, views=8, elevations=(20.0, -20.0),
                    save_renders_dir=None, render_format="png",
                    budget_bytes=1_000_000, collection_root=Path("/nowhere"))
-BOX = o3d.geometry.TriangleMesh.create_box()
-BOX.compute_vertex_normals()
+BOX = from_open3d(o3d.geometry.TriangleMesh.create_box())
 
 
 class ScriptedTasks:
@@ -83,7 +82,7 @@ class FakeLoader:
         self.log.append(("load", Path(file).stem))
         if Path(file).stem == "bad":
             raise ValueError("no triangles")
-        return LoadedMesh(file=Path(file), mesh=BOX, nbytes=100)
+        return replace(BOX, file=Path(file), nbytes=100)
 
 
 class FakeRenderer:
@@ -184,7 +183,7 @@ def test_one_result_per_task_types_and_order(monkeypatch, trap_exit):
 
 def test_pose_task_carries_geometry_evidence_and_the_grid(monkeypatch, trap_exit):
     """The mesh never crosses the boundary, so its geometry evidence must:
-    the real pose.up_axis_scores runs on the loaded mesh."""
+    the real pose.up_axis_scores runs on the loaded triangles."""
     log = []
     results = RecordingResults(log)
     monkeypatch.setattr(render_child, "Renderer",

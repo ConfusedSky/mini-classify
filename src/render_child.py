@@ -64,7 +64,7 @@ def _handle(msg, renderer: Renderer, recipe: pose.TileRecipe | None):
         if first:
             with stage("pose-geometry"):
                 # the mesh never crosses the boundary, so its evidence must
-                geo_scores = pose.up_axis_scores(lm.mesh)
+                geo_scores = pose.up_axis_scores(lm.tris)
             candidates = (pose.tile_candidates(geo_scores) if recipe
                           else range(len(pose.UP_CANDIDATES)))
         with stage("pose-render"):
