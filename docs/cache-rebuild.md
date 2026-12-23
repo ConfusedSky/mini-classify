@@ -436,7 +436,7 @@ already names — **~1227 paid calls** on `embed-cache2` (39–44 % of ~2800
 models; `src/pose.py`'s `MARGIN_THRESHOLD` comment, review U4), about $0.30
 of API — but the money is the small half. Each of the ~1227 is a full
 `PoseRenderTask` (3–28 s of child work), the arbiter tail is bounded by
-`--arbiter-workers` (4) at a 24 s mean call — **~2 h even with perfect
+`--arbiter-workers` (4, and never more than `WINDOW`) at a 24 s mean call — **~2 h even with perfect
 overlap** — and
 under `--save-renders` every pose the arbiter moves forces a redraw. **The
 first arbiter-on run after this ships is an overnight job on `embed-cache2`**,

@@ -22,17 +22,24 @@ change:
 
 ## What it bought
 
-`sample60` is 60 local STLs matched to `embed-cache512`'s file-size quantiles.
-Two rounds, arm order flipped between them.
+`sample60` is 60 local STLs matched to `embed-cache512`'s file-size quantiles, run
+twice with the arm order flipped. `lib120` is 120 collection files drawn the same
+way, run once (110 retire in either arm). All in s/model:
 
-| arm | mid-run, s/model | `steady`, s/model | gain, mid-run |
-|---|---|---|---|
-| main (9f63610) | 1.410, 1.372 | 1.383, 1.350 | 1.00x |
-| + eager admission, window 6 | 1.152, 1.149 | 1.146, 1.144 | 1.21x |
-| + two forwards in flight | 1.015, 1.022 | 1.011, 1.017 | **1.37x** |
+| sample | arm | whole cohorts | retirement 8 to n−8 | `steady` |
+|---|---|---|---|---|
+| `sample60` | main (9f63610) | 1.408, 1.371 | 1.410, 1.372 | 1.383, 1.350 |
+| | + eager admission, window 6 | 1.197, 1.196 | 1.152, 1.149 | 1.146, 1.144 |
+| | + two forwards in flight | 1.055, 1.062 | 1.015, 1.022 | 1.011, 1.017 |
+| `lib120` | main | 1.486 | 1.498 | 1.496 |
+| | all three | 1.182 | 1.191 | 1.153 |
 
-**Mid-run** counts from the 8th retirement to the 8th from last. `steady` runs to
-the last one, so a deep window is credited there with files it started earlier.
+**1.31x on `sample60` and 1.26x on `lib120`, read over whole cohorts.** Files
+retire a window at a time: six within 2 s, then nothing for 4. A span that is not a
+multiple of six counts part of a cohort, and 8 to n−8 on 60 files is seven and a
+half of them, which reads 1.37x. `steady` flatters a deep window for a second
+reason: it runs to the last retirement and so is credited with files started
+earlier. Use a multiple of `WINDOW` retirements, or the whole run on a long sample.
 
 The second forward is worth 1.13x on top of the simpler change, which is why it
 stayed. It needed two details, and either one missing silently serialises it: the
@@ -40,17 +47,41 @@ input has to be copied from pinned memory, because a pageable copy waits for the
 forward in progress, and the host copy of the result has to be queued at launch,
 because one asked for later sits behind the next forward.
 
-The 4060 is now the limit. Its forwards cost about 1.0 s per model, so scheduling
-has little left to give; the next gains have to make the forwards cheaper.
+The 4060 is now the limit on typical files. Its forwards cost about 1.0 s per
+model, so scheduling has little left to give; the next gains have to make the
+forwards cheaper. The heaviest meshes are the exception: on the twelve below the
+render child is the limit, and the run took as long as main's (66 s against 62 s,
+one run each).
+
+**The arbiter does not get worse.** With its calls replaced by sleeps drawn from
+recorded `gemini-3.5-flash` latencies (no network), `sample60` went from 2.45 to
+1.48 s/model over the whole run, one run each. Main made 18 calls and this 17:
+three models crossed the 0.45 gate, because their margins sit close to it or moved
+with the draw order. The replay always abstains, so this says nothing about picks
+the real arbiter would make.
 
 ## Quality
 
 Nothing is keyed differently. The window changes the order in which the child
-draws, and Filament's output depends on draw history, so vectors do move. Against
-main on `sample60`: 60 of 60 poses the same, 60 of 60 top-3 label lists the same,
-view 1 − cosine median 4.8e-04, max 6.9e-03. Two runs of one arm write
-byte-identical `.npy` files, and so do the arms with one and two forwards in
-flight. `front_view` differs on 5 of 60.
+draws, and Filament's output depends on draw history, so vectors do move. The
+same as main's:
+
+| | poses | top-1 | top-3 list | `front_view` | view 1 − cosine, median / max |
+|---|---|---|---|---|---|
+| `sample60` | 60/60 | 60/60 | 60/60 | 55/60 | 4.8e-04 / 6.9e-03 |
+| `lib120` | 108/110 | 107/110 | 99/110 | 103/110 | 3.1e-04 / 3.2e-03 |
+| `sample60`, arbiter replayed | 60/60 | 58/60 | 56/60 | 54/60 | not computed |
+
+How far main moves from itself when it draws the same files in another order has
+not been measured here, so these counts have no floor to be read against yet.
+
+Two runs of one arm write byte-identical `.npy` files, and so do the arms with one
+and two forwards in flight, so the draw order is the whole of the difference.
+
+`Done` now scores in fp32 on the CPU, where it used fp16 on the GPU. That applies
+to cached files too: a warm re-run can write a `results.csv` that differs from an
+older one with no cache change. The difference was measured in 2026-08 at one top-1
+flip in 2,943 models (`eval/score_precision.py`).
 
 ## When things go wrong
 
@@ -76,8 +107,10 @@ does not apply and the stall deadline is never reached.
 
 ## Memory
 
-Twelve of the heaviest STLs in the collection's local copies, 102 to 221 MB on
-disk, so six pinned meshes are close to the worst the window allows. One run each:
+The twelve heaviest STLs of a 602-model local copy of the collection, 102 to
+221 MB on disk. The full collection has files up to 404 MiB, and its worst six
+neighbours in walk order hold about 1.0 GiB against this sample's 0.8, so a full
+run can go somewhat higher. One run each:
 
 | peak | main | window 6 |
 |---|---|---|

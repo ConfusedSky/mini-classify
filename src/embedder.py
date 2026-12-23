@@ -237,9 +237,9 @@ class Launched:
         self._event = None
         embeds = embeds.float()
         if embeds.is_cuda:
+            stream = torch.cuda.current_stream(embeds.device)
             embeds = embeds.to("cpu", non_blocking=True)     # into pinned memory
-            self._event = torch.cuda.Event()
-            self._event.record()
+            self._event = stream.record_event()
         self.message = message(embeds)
 
     def ready(self) -> bool:

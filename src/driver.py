@@ -16,8 +16,8 @@ it:
   `Done.retired_ids` makes the count idempotent (J2), so the accounting cannot
   go negative and finish the run early.
 * **The parent never blocks on a send** (invariant 5): `tasks` is unbounded,
-  `results` is bounded at the admission window, and admission is the only
-  thing that waits. Both halves are constructed by `make_transports` below
+  `results` is bounded at the admission window, and backpressure is admission's
+  alone. Both halves are constructed by `make_transports` below
   rather than at the call site, and the blocking/non-blocking drain split is
   visible to the tests — a fake whose two recv methods were one method hid it
   for a whole wave (F-3).

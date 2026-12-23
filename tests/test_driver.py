@@ -626,6 +626,23 @@ def test_the_walk_never_sleeps_while_it_could_admit_another_file(monkeypatch):
         f"blocked with the window open and files left: {rig.results.blocking_at}"
 
 
+def test_the_walk_fills_the_slot_a_landing_opens(monkeypatch):
+    """The same rule when it is a forward that retires the file: the drain that
+    lands it goes back to the walk instead of sleeping on the pipe."""
+    def on_empty():
+        rig.embedder.ready = True
+        if rig.done.admission.admitted == 2 and 1 not in answered:
+            answered.add(1)
+            rig.results.script.append(views(1))
+
+    answered = set()
+    rig = Rig(monkeypatch, files=2, window=1, routes=wants_views(2),
+              script=[views(0)], on_empty=on_empty)
+    rig.embedder.ready = False
+    rig.run()
+    assert all(in_flight == 1 for in_flight, _ in rig.results.blocking_at)
+
+
 def test_make_transports_leaves_tasks_unbounded_and_bounds_results_at_the_window():
     """Invariant 5a: the parent never blocks on a send. It is a property of
     two constructor arguments, so it lives in one function (`make_transports`)
@@ -769,17 +786,21 @@ def test_a_result_sent_just_before_the_child_died_is_read(monkeypatch):
 
 
 def test_a_slow_forward_is_not_child_silence(monkeypatch):
-    """A child that has answered for every file owes nothing, however long the
-    4060 takes over the last one."""
+    """The child owes nothing while its tiles are on the 4060, so the task they
+    land on starts a fresh STALL_S rather than one already used up."""
     clock = {"t": 0.0}
     monkeypatch.setattr(driver, "now", lambda: clock["t"])
 
     def on_empty():
-        clock["t"] += driver.STALL_S
+        clock["t"] += driver.STALL_S / 2
         rig.embedder.ready = clock["t"] > 3 * driver.STALL_S
+        if isinstance(rig.tasks.sent[-1], EmbedRenderTask):
+            rig.results.script.append(views(0))
 
-    rig = Rig(monkeypatch, files=1, routes=wants_views(1), script=[views(0)],
-              on_empty=on_empty)
+    rig = Rig(monkeypatch, files=1,
+              routes={(0, True): EmbedRenderTask(f(0), 0, POSE, needs_embed=True)},
+              script=[tiles(0)], on_empty=on_empty,
+              answers={0: Resolved(f(0), 0, pose_changed=True)})
     rig.embedder.ready = False
     rig.run()
     assert ("child.kill",) not in rig.log

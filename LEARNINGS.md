@@ -383,12 +383,14 @@ notes at the bottom are amended in place. Open work is tracked separately in
   model is 0.022, and 19 of 219 answers change over ten runs.
 
 - [Keeping both sides fed](docs/learnings/2026-12-22-keeping-both-sides-fed.md)
-  — scratch caches, 60 local STLs on NVMe, arbiter off. **1.37x cold
-  indexing from scheduling alone (1.39 to 1.02 s/model)**: a drain that waits
-  once and goes back to admission, `WINDOW` 6, and two SigLIP forwards in flight
-  (1.13x of it). Poses and top-3 labels unchanged. What a dead child and a
-  Ctrl-C do with forwards running, the memory six pinned meshes cost, and why a
-  child killed mid-message used to hang the parent. `--instrument` gained
+  — scratch caches, local STLs on NVMe, arbiter off. **Cold indexing 1.31x
+  (60 files, 1.39 to 1.06 s/model) and 1.26x (110 files) from scheduling
+  alone**: a drain that waits once and goes back to admission, `WINDOW` 6, and
+  two SigLIP forwards in flight (1.13x of it). Files retire a window at a time,
+  so a speed read over a fraction of a cohort is wrong by up to 5%. What a dead
+  child and a Ctrl-C do with forwards running, the memory six pinned meshes
+  cost, and why a child killed mid-message used to hang the parent. `Done`
+  scores in fp32 on the CPU, `--instrument` gained
   `gpu-wait`, and `pose-embed` no longer includes the forward.
 
 ## Evergreen notes

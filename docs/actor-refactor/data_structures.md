@@ -719,8 +719,8 @@ until under `budget_bytes`, matching the proposal's rule (an earlier draft
 said FIFO, which with a round trip in flight can drop exactly the mesh about
 to come back). `in_flight` entries are never evicted, which makes
 `budget_bytes` a *soft* bound: the hard worst case is the admission window ×
-the heaviest mesh (5.0 GB of child RSS and 3.8 GB of GTT over the
-collection's heaviest files, 2026-12-22) — this is the proposal's
+the heaviest mesh (5.0 GB of child RSS and 3.8 GB of GTT over twelve files of
+102 to 221 MB, 2026-12-22) — this is the proposal's
 residency-depth-follows-the-admission-window link, restored (D14).
 
 `in_flight` has **two** clears, and both are required (interfaces pass 3

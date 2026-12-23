@@ -113,7 +113,7 @@ BREAKER_WINDOW_S = 60.0
 
 Vertex quota is a *rate*, refilled per minute (`--arbiter-min-interval` exists
 because the 2026-08-19 incident was a storm, not an outage): effective
-concurrency is `--arbiter-workers` and VLM_BACKOFF makes five consecutive rate-limited
+concurrency is `--arbiter-workers`, at most WINDOW, and VLM_BACKOFF makes five consecutive rate-limited
 folds reachable in well under a minute, so N alone would let a sub-minute
 storm zero out an overnight run's arbitration (review 2, confirmed by Masa
 2026-08-21)."""

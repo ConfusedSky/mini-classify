@@ -72,7 +72,7 @@ from src.identity import render_key
 # What the render child may hold in host-side meshes before its LRU evicts
 # (RenderConfig.budget_bytes). A soft bound: in_flight meshes are never
 # evicted, so the hard worst case is the admission window x the heaviest mesh
-# (~450 MB at 3 x 150 MB — data_structures.md §residency). Not a flag: the one
+# (data_structures.md §residency has it measured). Not a flag: the one
 # knob is the admission window, and this follows it.
 RESIDENT_BUDGET_BYTES = 512 * 1024 * 1024
 
