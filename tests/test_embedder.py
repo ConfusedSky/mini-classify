@@ -889,15 +889,70 @@ def test_a_moved_backdrop_is_an_error(sparse, level):
         sparse(5).pooled(_on_backdrop(*VIEWS, level=level))
 
 
-def test_a_recipe_carries_its_order_and_blanks(sparse, monkeypatch, tmp_path):
-    from safetensors.torch import save_file
-    order = torch.randperm(64, generator=torch.Generator().manual_seed(1))
-    save_file({"m": torch.zeros(16), "s": torch.ones(16), "b": torch.zeros(16),
-               "W": torch.zeros(16, 16).half(), "order": order.to(torch.int16)},
-              tmp_path / "bare.safetensors",
-              metadata={"tower": "tiny", "space": SPACE, "blanks": "5",
-                        "floor": "45", "render_size": "512"})
-    monkeypatch.setattr(src.embedder, "WEIGHTS", tmp_path)
+@pytest.mark.parametrize("where, bad", [
+    (np.s_[:, :1], True), (np.s_[:, -1:], True), (np.s_[:1], True),
+    (np.s_[-1:], True), (np.s_[:1, :4], False), (np.s_[1:-1, 1:-1], False)])
+def test_every_side_of_every_view_is_checked(sparse, where, bad):
+    """The last view only, so a check of the first would miss it."""
     images = _on_backdrop(*VIEWS)
-    want = torch.nn.functional.normalize(sparse(5, 45, order).pooled(images), dim=-1)
+    images[-1][where] = 100
+    if bad:
+        with pytest.raises(ValueError, match="backdrop is not 235"):
+            sparse(5).pooled(images)
+    else:
+        sparse(5).pooled(images)
+
+
+def test_what_counts_as_blank(sparse):
+    """One channel off by 5 shows and by 4 does not, judged after the resize: a
+    lone pixel that averages away is one the tower never sees either."""
+    x = np.full((32, 32, 3), 235, np.uint8)
+    x[4:8, 4:8, 1] -= 5
+    x[8:12, 8:12, 2] += 4
+    big = np.full((64, 64, 3), 235, np.uint8)
+    big[8:16, 8:16, 1] -= 5
+    big[20, 20] -= 12
+    for image in (x, big):
+        assert sparse(5).tokens([image])[1][0].nonzero().flatten().tolist() == [9]
+
+
+def test_compile_covers_every_length_with_one_dynamic_encoder(sparse, monkeypatch):
+    """Static shapes would compile again for each model's own length."""
+    calls = []
+    monkeypatch.setattr(torch, "compile", lambda m, **k: calls.append((m, k)) or m)
+    tower = sparse()
+    encoder = tower.model.encoder
+    src.embedder.VisionTower("tiny", "cpu", compile_forward=True,
+                             order=torch.arange(64), blanks=5)
+    assert calls == [(encoder, {"dynamic": True})]
+
+
+def _save_recipe(monkeypatch, tmp_path, order=None, **meta):
+    from safetensors.torch import save_file
+    tensors = {"m": torch.zeros(16), "s": torch.ones(16), "b": torch.zeros(16),
+               "W": torch.zeros(16, 16).half()}
+    if order is not None:
+        tensors["order"] = order.to(torch.int16)
+    save_file(tensors, tmp_path / "bare.safetensors",
+              metadata={"tower": "tiny", "space": SPACE, "render_size": "512", **meta})
+    monkeypatch.setattr(src.embedder, "WEIGHTS", tmp_path)
+
+
+@pytest.mark.parametrize("floor", [0, 45])
+def test_a_recipe_carries_its_order_and_blanks(sparse, monkeypatch, tmp_path, floor):
+    order = torch.randperm(64, generator=torch.Generator().manual_seed(1))
+    _save_recipe(monkeypatch, tmp_path, order, blanks="5", floor=str(floor))
+    images = _on_backdrop(*VIEWS)
+    want = torch.nn.functional.normalize(sparse(5, floor, order).pooled(images), dim=-1)
     assert torch.allclose(src.embedder.ViewTower(f"{SPACE}+bare", "cpu")(images), want, atol=1e-5)
+
+
+@pytest.mark.parametrize("order, meta", [
+    (None, {"blanks": "5", "floor": "45"}), (torch.arange(64), {"floor": "45"}),
+    (torch.arange(64), {"blanks": "5"})])
+def test_a_recipe_with_half_its_order_is_an_error(sparse, monkeypatch, tmp_path,
+                                                  order, meta):
+    from safetensors import SafetensorError
+    _save_recipe(monkeypatch, tmp_path, order, **meta)
+    with pytest.raises((KeyError, SafetensorError), match="order|blanks|floor"):
+        src.embedder.ViewTower(f"{SPACE}+bare", "cpu")

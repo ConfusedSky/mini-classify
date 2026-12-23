@@ -11,7 +11,7 @@ cache is in after new models are added to it.
     eval/view_head_quality.py --cache-dir embed-cache512 \\
         --features eval/out/view-head/library --ridge 3
 
-`--against DIR RIDGE` also scores a second recipe's features, and `new`
+`--against DIR HEAD` also scores a second recipe's features, and `new`
 against it, query by query.
 
 Text embeddings are computed once, on the CPU, into the features directory's
@@ -100,11 +100,11 @@ def pilot(arms, rels, bank):
             zero.append(ndcg(np.nan_to_num(r), ideal))
             drop.append(ndcg(r[~np.isnan(r)], ideal))
             unjudged += int(np.isnan(r[:20]).sum())
-        base = base or (np.array(zero), o)
+        base = base or (np.array(zero), o, np.array(drop))
         d = np.array(zero) - base[0]
         print(f"  {name:28} {np.mean(zero):.3f} / {np.mean(drop):.3f}   "
               f"unjudged {unjudged:3d} of {20 * len(queries)}   "
-              f"change {ci(d)}   better/worse {(d > 1e-9).sum()}/{(d < -1e-9).sum()}   "
+              f"change {ci(d)} / {ci(np.array(drop) - base[2])}   better/worse {(d > 1e-9).sum()}/{(d < -1e-9).sum()}   "
               f"top-10 overlap {overlap(o, base[1]):.2f}")
 
 
@@ -233,6 +233,11 @@ def crowding(index, rows, others, n_queries=1500):
             lo, hi = np.percentile(h[pick].sum(1) / np.maximum(ref[pick].sum(1), 1), [2.5, 97.5])
             print(f"  asked from {who} models: {name:16} {h.sum():5d} places, "
                   f"{h.sum() / ref.sum():.3f} [{lo:.3f}, {hi:.3f}] of the control's")
+        if "against" in others:         # paired: both hold places for the same models
+            d = held["new", who] - held["against", who]
+            lo, hi = np.percentile(d[pick].sum(1) / np.maximum(ref[pick].sum(1), 1), [2.5, 97.5])
+            print(f"  asked from {who} models: new - against   {d.sum():+5d} places, "
+                  f"{d.sum() / ref.sum():+.3f} [{lo:+.3f}, {hi:+.3f}]")
 
 
 def main():
@@ -243,20 +248,22 @@ def main():
                         help="cross-fit the head on --features at this strength")
     parser.add_argument("--recipe", help="or score a written head, for a collection "
                                          "it was not fitted on")
-    parser.add_argument("--against", nargs=2, metavar=("FEATURES", "RIDGE"),
-                        help="another recipe's features of the same models, "
-                             "cross-fitted at its own strength")
+    parser.add_argument("--against", nargs=2, metavar=("FEATURES", "HEAD"),
+                        help="another recipe's features of the same models, and its "
+                             "ridge or its name, whichever `new` was given by")
     args = parser.parse_args()
 
-    z = fvh.load_features(args.features)
-    if args.ridge is not None:
-        new, _ = fvh.cross_fit(z, args.ridge)
-    else:
+    def vectors(z, head):
+        if args.ridge is not None:
+            return fvh.cross_fit(z, float(head))[0]
         from safetensors.torch import load_file
         from src.embedder import WEIGHTS, apply_head
-        h = load_file(WEIGHTS / f"{args.recipe}.safetensors")
-        new = apply_head(fvh.flat(z["pooled"]).float(), *(h[k].float() for k in "msWb")
-                         ).numpy().reshape(z["target"].shape)
+        h = load_file(WEIGHTS / f"{head}.safetensors")
+        return apply_head(fvh.flat(z["pooled"]).float(), *(h[k].float() for k in "msWb")
+                          ).numpy().reshape(z["target"].shape)
+
+    z = fvh.load_features(args.features)
+    new = vectors(z, args.recipe if args.ridge is None else args.ridge)
 
     run = argparse.Namespace(**load_run_params(args.cache_dir), cache_dir=args.cache_dir)
     index, _, idents, _ = load_embedding_matrix_from_poses(
@@ -283,16 +290,18 @@ def main():
     if args.against:
         a = fvh.load_features(args.against[0])
         assert list(a["rel"]) == list(z["rel"]), "--against holds other models"
-        others["against"], _ = fvh.cross_fit(a, float(args.against[1]))
+        others["against"] = vectors(a, args.against[1])
         arms["against"] = put(others["against"])
     print(f"{len(rows)} of {len(rels)} models re-embedded, {args.cache_dir}")
-    if {m["rel"] for m in sample["sample"]} & set(z["rel"]):
+    in_pilot = {m["rel"] for m in sample["sample"]} & set(z["rel"])
+    if in_pilot:
         pilot(arms, rels, bank)
     named(arms, rels, bank)
     if args.against:
         print("\n# `new`, measured from `against`")
         pair = {"against": arms["against"], "new": arms["new"]}
-        pilot(pair, rels, bank)
+        if in_pilot:
+            pilot(pair, rels, bank)
         named(pair, rels, bank)
     scores(z["cached"], z["target"], new, bank)
     probes(z["cached"], others, bank)

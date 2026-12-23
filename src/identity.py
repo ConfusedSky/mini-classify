@@ -194,7 +194,7 @@ DEFAULT_MODEL = "google/siglip2-so400m-patch14-384"
 # before the `+` names the text tower and the space, the part after it how the
 # views get there. `p16-384-h1` is siglip2-so400m-patch16-384's vision tower
 # through the linear head in `src/weights/p16-384-h1.safetensors`.
-# `p16-384-k352-h1` is the same tower keeping 352 of a view's 576 patches, with
+# `p16-384-k352-h1` is the same tower keeping at least 352 of 576 patches, with
 # a head fitted on that (`embedder.VisionTower`).
 #
 # A refitted head is a new recipe with its own h-number, never new weights under
