@@ -240,7 +240,8 @@ def cache_key_from_identity(ident, args, up_token, model=None):
     rec = "" if RECIPE_VERSION == 1 else f"|r{RECIPE_VERSION}"
     # torch.compile's kernels drift ~1e-03 from eager, so the two regimes are
     # different numbers under the same pixels; like elev, the token appears
-    # only when non-default.
+    # only when non-default. It names the flag, not what ran: a view recipe's
+    # TensorRT engine (`trt_engine`) writes under either.
     comp = "|compiled" if getattr(args, "compile", False) else ""
     raw = (f"{ident}|{args.views}|{args.render_size}|{up_token}|{model or args.model}"
            f"|pv{elev}{comp}{ver}{rec}")

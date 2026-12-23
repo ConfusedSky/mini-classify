@@ -486,8 +486,8 @@ def main():
                             embed_batch=args.embed_batch,
                             render_size=args.render_size)
     if args.compile:
-        print("torch.compile on the image forward; embeddings keyed as a "
-              "separate cache regime")
+        print("--compile: torch.compile on the image forwards that run in "
+              "torch; embeddings keyed as a separate cache regime")
 
     # the .npy files sit in their own subdirectory: they are the bulk of the
     # entries, and keeping them out of the cache root leaves pose-cache.json,

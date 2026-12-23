@@ -21,7 +21,8 @@ this is the quick "what did we decide about X" index. A question graduates here
   [2026-08-12 the 7-hour run](docs/learnings/2026-08-12-where-a-7-hour-run-went.md)
 - **Is there headroom inside SigLIP itself?** — effectively no; throughput flat
   across batch 1–128, `torch.compile`'s 1.10× disqualified by drift.
-  (`eval/siglip_bench.py`)
+  (`eval/siglip_bench.py`) That was torch: TensorRT runs the 384 px view tower
+  1.47× faster. [The view tower in TensorRT](docs/learnings/2026-12-22-the-view-tower-in-tensorrt.md)
 - **Do newer Gemini models beat the arbiter default?** — no; gemini-3.6-flash
   ties, 3.1-pro is worse and dearer, all rescue the same four models. Default
   unchanged. (`eval/gemini_vlm.py`)

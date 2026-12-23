@@ -30,6 +30,10 @@ again.
   different devices — rendering on an AMD iGPU, SigLIP on an RTX 4060 — which
   is a measured win, not a requirement.
 * Somewhere with STL files. The library is not in the repo.
+* Optional, for a `--model` with a view recipe on CUDA:
+  `uv pip install --python .venv/bin/python tensorrt-cu12 onnx` (6.3 GB) embeds
+  views 1.5x faster. The first run builds an engine (about 30 s) into
+  `~/.cache/mini-classify/`; without the packages, torch does the work.
 
 ## Use
 

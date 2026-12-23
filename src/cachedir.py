@@ -288,8 +288,9 @@ def add_cache_args(parser, input_help):
                         help="torch.compile the image forward: ~1.09x embed throughput for "
                              "~1e-03 embedding drift, which flips only coin-toss margins "
                              "(eval/compile_flips.py: 1 of 341, at margin 4.3e-06). "
-                             "Compiled embeddings cache under their own keys, so the two "
-                             "numeric regimes never mix")
+                             "Compiled embeddings cache under their own keys, apart from "
+                             "uncompiled ones. A view recipe's tower runs in TensorRT "
+                             "instead when that is installed, under either key")
     parser.add_argument("--up-axis", choices=["auto", "z", "y"], default="auto",
                         help="up axis of source meshes; auto detects the flat print base (default)")
     parser.add_argument("--cache-dir", default="embed-cache",
