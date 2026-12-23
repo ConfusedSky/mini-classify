@@ -125,8 +125,8 @@ class ChildStages:                 # → the parent's instrument, once, in reply
 @dataclass(frozen=True)
 class ChildLost:                   # RenderPool → driver, parent-only: one of
     why: str                       # several children died or wedged. `files`
-    files: tuple[tuple[int, Path], ...]     # is the (index, file) of every
-                                   # task it left unanswered
+    files: tuple[tuple[int, Path], ...]     # is the (index, file) of each file
+                                   # that is lost with it
 
 
 # --- Poser ↔ Embedder (the ensemble) — D5 -----------------------------------

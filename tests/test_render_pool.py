@@ -138,6 +138,18 @@ def test_a_file_stays_with_the_child_that_holds_its_mesh(pool):
         assert m.views[0] == (who[m.index], True)
 
 
+def test_a_release_goes_to_the_child_that_holds_the_mesh_and_only_there(pool, monkeypatch):
+    p = pool(2)
+    for i in (0, 1):
+        p.send(pose_task(i))            # one each
+    heard = []
+    for k, t in enumerate(p.tasks):
+        monkeypatch.setattr(t, "send", lambda m, k=k: heard.append((k, m)))
+    p.send(Release(f(1), 1))
+    p.send(Release(f(1), 1))            # already gone: nobody's
+    assert heard == [(1, Release(f(1), 1))]
+
+
 def test_the_child_with_the_least_to_do_gets_the_next_file(pool):
     p = pool(2, {(0, "PoseRenderTask"): "stop"})
     for i in range(4):
@@ -150,21 +162,23 @@ def test_the_child_with_the_least_to_do_gets_the_next_file(pool):
 # --- losing a child ----------------------------------------------------------
 
 @pytest.mark.parametrize("how", ["die", "die mid-message"])
-def test_a_killed_child_fails_only_what_it_owed(pool, monkeypatch, capsys, how):
+def test_a_killed_child_fails_only_the_file_it_was_drawing(pool, monkeypatch, capsys, how):
     """Killed mid-message it leaves half a frame, which must not swallow the
     next child's."""
     p = pool(3, {(4, "PoseRenderTask"): how, "draw": 0.05})
     rig = run_driver(monkeypatch, p, files=20)
     lost = failed(rig)
     assert set(lost.values()) <= {"render child exited with code -9"}
-    assert (4 in lost) or how == "die mid-message"      # its own result was out
-    assert len(lost) <= p.window / 2
+    if how == "die":
+        assert set(lost) == {4}
+    else:                               # its result was out, and it may have had
+        assert 4 not in lost and len(lost) <= 1                 # another queued
     assert len(rig.done.rows) == 20, "the walk must go on without it"
     assert "2 children left" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("how", ["stop", "stop mid-message"])
-def test_a_wedged_child_fails_only_what_it_owed(pool, monkeypatch, how):
+def test_a_wedged_child_fails_only_the_file_it_was_drawing(pool, monkeypatch, how):
     """Healthy children keep answering throughout, so one shared stall clock
     would never fire."""
     monkeypatch.setattr(driver, "STALL_S", 3.0)
@@ -172,9 +186,10 @@ def test_a_wedged_child_fails_only_what_it_owed(pool, monkeypatch, how):
     rig = run_driver(monkeypatch, p, files=60)
     lost = failed(rig)
     assert set(lost.values()) <= {"render child stopped responding"}
-    assert len(lost) <= p.window / 2
     if how == "stop":
-        assert 4 in lost
+        assert set(lost) == {4}
+    else:
+        assert 4 not in lost and len(lost) <= 1
     assert len(rig.done.rows) == 60
     assert p.exitcode == -signal.SIGKILL and p.pid == []
 
@@ -189,6 +204,35 @@ def test_what_a_child_sent_before_it_died_is_read_first(pool):
     assert [m.files for m in lost] == [((2, f(2)),)]
     assert {m.index for m in got if isinstance(m, PoseTiles)} == {0, 1}
     assert p.exitcode is None
+
+
+def test_what_a_lost_child_had_queued_goes_to_the_others(pool):
+    p = pool(2, {(0, "PoseRenderTask"): "die late"})
+    for i in range(6):
+        p.send(pose_task(i))            # 0, 2 and 4 to the child that dies
+    got = [take(p) for _ in range(6)]
+    assert [m.files for m in got if isinstance(m, ChildLost)] == [((0, f(0)),)]
+    assert {m.index for m in got if isinstance(m, PoseTiles)} == {1, 2, 3, 4, 5}
+
+
+def test_an_idle_child_is_not_wedged_when_work_comes(pool, monkeypatch):
+    p = pool(2, {"draw": 0.2})
+    p.send(pose_task(0))
+    take(p)                             # up, and owing nothing from here
+    monkeypatch.setattr(driver, "STALL_S", 1.0)
+    time.sleep(1.2)
+    p.send(view_task(0))
+    assert isinstance(take(p), EmbedViews)
+
+
+def test_a_wedge_is_the_pools_to_find_before_the_drivers(pool, monkeypatch, capsys):
+    """The driver's clock kills every child. With the healthy ones idle both
+    clocks run, and the pool's has to win."""
+    monkeypatch.setattr(driver, "STALL_S", 3.0)
+    p = pool(2, {(0, "PoseRenderTask"): "stop"})
+    rig = run_driver(monkeypatch, p, files=2)
+    assert set(failed(rig)) == {0}
+    assert "1 children left" in capsys.readouterr().err
 
 
 def test_a_file_whose_child_is_gone_is_drawn_by_another(pool):
@@ -233,7 +277,7 @@ def test_a_child_that_dies_under_ctrl_c_writes_no_error_row(pool, monkeypatch):
 
 # --- the end -----------------------------------------------------------------
 
-def test_every_childs_stages_come_home(pool, monkeypatch):
+def test_every_childs_stages_come_home(pool, monkeypatch, capsys):
     rows = []
     monkeypatch.setattr(instrument, "enabled", lambda: True)
     monkeypatch.setattr(instrument, "merge", rows.append)
@@ -241,6 +285,7 @@ def test_every_childs_stages_come_home(pool, monkeypatch):
     run_driver(monkeypatch, p, files=6)
     assert len(rows) == 3
     assert p.exitcode == 0
+    assert "children left" not in capsys.readouterr().err    # an exit, not a loss
 
 
 class Unreapable:

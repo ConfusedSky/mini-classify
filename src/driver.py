@@ -611,7 +611,7 @@ def _join_child(child, tasks: Transport) -> None:
         _abandon(child, tasks)
         print(f"render child {getattr(child, 'pid', '?')} did not exit after "
               f"SIGKILL (stuck in the kernel); abandoning it — it is a daemon "
-              f"and the run's caches are written below", file=sys.stderr)
+              f"and the run's caches are still written", file=sys.stderr)
 
 
 def _collect_child_stages(results: Transport, children: int) -> None:

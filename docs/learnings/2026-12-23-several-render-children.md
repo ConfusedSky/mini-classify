@@ -31,14 +31,17 @@ order reversed:
 
 On `so400m-patch16-512` and `sample60` there is no effect: one run each at 1.171
 s/model for the base, 1.143 for one child here and 1.155 for three, against 1.138
-for the base with its files in reverse order. Two children were not run on this
-tower; three not helping is the evidence for them.
+for the base with its files in reverse order. An earlier version of the pool ran
+two rounds in the `performance` profile: 1.015 and 1.075 for the base, 1.072 and
+1.065 for two children, 1.079 and 1.021 for three.
 
 **Two children do not halve the render side, and a third adds nothing outside the
 spread.** Each stage stretches: a model's `view-render` goes from about 365 ms with
-one child to 580 with two and 845 with three. They share one iGPU and one power
+one child to 580 with two and 865 with three. They share one iGPU and one power
 budget. The parent still waits for renders more than half of the time with three.
-An earlier three-child figure of 1.49x on `sample60` did not hold up here.
+An earlier three-child figure of 1.49x on `sample60` did not hold up here. One more
+`lib120` run with three children (0.73 to 0.74 s/model) is left out: something else
+was using the 4060 when it started.
 
 **The window does not matter much either.** Three children do no better with 10
 files admitted than with 7. Every admitted file can pin a mesh, so the pool takes
@@ -90,7 +93,7 @@ another order, one run each against the base:
 
 On the 219 hand-labelled meshes (`labels/`) three children move no pick: 185 of the
 201 poolable labels are right, as on the base, and 42 models fall under the gate on
-both. One run each.
+each, though not all the same ones. One run each.
 
 ## When things go wrong
 
@@ -117,27 +120,28 @@ lost child is joined, or given up on, **when it is lost**, so nothing at the end
 the run waits for it.
 
 So a pool also survives what still ends a run with one child: a wedge costs the
-files that child held, and the walk goes on.
+file that child was drawing, and the walk goes on. That file fails even when it may
+be innocent. Sent on to another child, a mesh that kills would take each in turn.
+What the lost child had queued behind it does go on: nothing had started on it.
 
 ## Memory
 
 The 24 heaviest STLs of a 602-model local copy of the collection, 75 to 221 MB on
-disk, `so400m-patch16-512`, one run each in the `performance` profile. Peaks:
+disk, `so400m-patch16-512`, one run each on a machine with 46 GiB. Peaks, in GiB:
 
-| children | window | children's PSS | iGPU GTT above idle | both at once |
-|---|---|---|---|---|
-| 1 | 6 | 4.4 GB | 3.4 GB | 7.5 GB |
-| 2 | 8 | 6.7 GB | 4.8 GB | 11.3 GB |
-| 3 | 10 | 8.8 GB | 5.5 GB | 14.0 GB |
+| children | window | children's PSS | iGPU GTT above idle | both at once | least left available | swap taken |
+|---|---|---|---|---|---|---|
+| 1 | 6 | 4.3 | 3.4 | 7.3 | 18.2 | 1.2 |
+| 2 | 6 | 6.1 | 3.8 | 9.8 | 11.1 | 1.2 |
+| 3 | 7 | 7.7 | 4.8 | 11.9 | 10.2 | 3.0 |
 
-The parent comes on top: 6.0 to 7.4 GB while SigLIP's weights load, 2.5 GB or
-less for most of the run. With everything in, the three-child run left 9.8 GB available of the 24.5 it
-started with, and pushed 3.0 GB into swap. These runs had deeper windows than the
-pool ended up with. The full collection has files up to 404 MiB, so a full run can
-go higher.
+The parent comes on top: 5.5 to 7.4 GiB while SigLIP's weights load, 1.3 to 3.0 for
+most of the run. PSS does not count what was swapped out. An earlier run with
+windows of 8 and 10 peaked higher, at 6.5 and 8.6 GiB of PSS and 4.6 and 5.4 of
+GTT. The full collection has files up to 404 MiB, so a full run can go higher.
 
 GTT is system memory, so one budget covers both. The run warns at start when
-`--render-children` times 6 GB (`render_pool.CHILD_GB`) is more than what is
+`--render-children` times 6 GiB (`render_pool.CHILD_GB`) is more than what is
 available. It does not refuse, because only the heaviest files get there. Six
-is just above the 5.7 GB each of two children came to, and not a limit: a child on
-its own reached 7.5 GB.
+leaves some room over the 4.9 GiB each of two children came to, and is not a limit:
+a child on its own reached 7.3.

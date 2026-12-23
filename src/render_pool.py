@@ -2,8 +2,8 @@
 
 A `RenderPool` is the driver's `tasks`, its `results` and its `child` at once.
 It decides which child gets a task, and it turns the loss of one child into a
-`ChildLost` naming only the files that child still owed. The driver's own
-dead-child path runs when no child is left.
+`ChildLost` naming only the file that child was drawing; what it had queued
+goes to the others. The driver's own dead-child path runs when no child is left.
 
 Every child has its own pair of queues. On a shared `results` queue, a child
 killed partway through a message leaves half a frame that the next child's
@@ -17,7 +17,6 @@ import sys
 from collections import Counter
 from contextlib import contextmanager
 from multiprocessing.connection import wait
-from pathlib import Path
 
 import psutil
 
@@ -64,7 +63,7 @@ class RenderPool:
         self.procs = {}                 # child -> its process, until it is lost
         self._codes = []                # exit codes of the ones no longer there
         self._owner: dict[int, int] = {}          # index -> child with its mesh
-        self._pending: list[dict[int, Path]] = [{} for _ in range(n)]
+        self._pending: list[dict] = [{} for _ in range(n)]   # index -> task
         self._progress = [0.0] * n      # read only while the child has pending
         self._next = 0                  # whose pipe to read first
         self._ended = False
@@ -103,7 +102,7 @@ class RenderPool:
             self._owner[msg.index] = k
         if not self._pending[k]:
             self._progress[k] = driver.now()
-        self._pending[k][msg.index] = msg.file
+        self._pending[k][msg.index] = msg
         self.tasks[k].send(msg)
 
     def close(self) -> None:
@@ -156,10 +155,17 @@ class RenderPool:
         driver._join_child(p, self.tasks[k])        # bounded, and abandons it
         self._codes.append(-signal.SIGKILL if p.exitcode is None else p.exitcode)
         why = "stopped responding" if wedged else f"exited with code {p.exitcode}"
-        files = tuple(self._pending[k].items())
-        print(f"render child {p.pid} {why}, owing {len(files)} files; "
-              f"{len(self.procs)} children left", file=sys.stderr)
-        return ChildLost(why, files)
+        owed = list(self._pending[k].values())
+        # Tasks are answered in order, so only the first was started. It fails
+        # even if it may be innocent: sent on, a mesh that kills would take
+        # every child in turn.
+        lost, rest = (owed[:1], owed[1:]) if self.procs else (owed, [])
+        print(f"render child {p.pid} {why}; {len(lost)} files failed, "
+              f"{len(rest)} sent on, {len(self.procs)} children left",
+              file=sys.stderr)
+        for task in rest:
+            self.send(task)
+        return ChildLost(why, tuple((t.index, t.file) for t in lost))
 
     # --- the driver's `child` ------------------------------------------------
 
