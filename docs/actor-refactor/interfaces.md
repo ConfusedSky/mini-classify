@@ -469,9 +469,19 @@ class Embedder:
     def embed_views(self, m: EmbedViews) -> Embedded
 ```
 
+`model_name` may carry a **view recipe** after a `+`
+(`google/siglip2-so400m-patch16-512+p16-384-h1`, `identity.VIEW_RECIPES`).
+`embed_views` then goes through a `ViewTower`: a cheaper vision tower that
+resizes on the GPU, and a linear head from `src/weights/` that maps its output
+into the named checkpoint's space. Text, probe banks and pose tiles stay on
+the checkpoint itself, so poses do not move. Vectors in one space are
+interchangeable: `cachedir.cached_embeds` is the one lookup, asked by
+`cache_checker.route` and both `embed_store` loaders, and it accepts any
+`identity.same_space` name.
+
 Both methods block for the forward pass — in v1 that *is* the pipeline's
 pacing, and torch releases the GIL, so the child renders on. `--compile`
-wraps `get_image_features` here and nowhere else. If instrumentation ever
+wraps `get_image_features`, and a recipe's own tower, here and nowhere else. If instrumentation ever
 shows the parent starving the 4060, a queue goes in front of these two
 methods and nothing else changes.
 

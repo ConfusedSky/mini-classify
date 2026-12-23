@@ -1,0 +1,249 @@
+"""Fit a view recipe's head: a cheaper tower's output mapped into the space the
+cache is already in (`identity.VIEW_RECIPES`, `embedder.ViewTower`).
+
+Refit whenever the pixels change: a `RECIPE_VERSION` or `EMBED_CACHE_VERSION`
+bump, a different `--render-size`, a new tower, or an edit to
+`embedder.VisionTower.pooled`. The head learns the difference between two
+towers on one set of pixels, so other pixels are a silent loss of accuracy.
+
+  1. Render an even sample of a cache's collection through the production
+     `Renderer`, and embed the same arrays with both towers. Resumable:
+     `--minutes` ends a sitting, and the next one skips what is done.
+
+       eval/fit_view_head.py features --cache-dir embed-cache512 --n 800 \\
+           --out eval/out/view-head/library
+
+  2. Pick the ridge strength by held-out cosine, whole kits held out, then fit
+     on everything and write the weights. CPU, seconds.
+
+       eval/fit_view_head.py fit --train eval/out/view-head/library \\
+           --unseen eval/out/view-head/thingiverse --recipe p16-384-h2
+
+  3. Add the recipe's name to `identity.VIEW_RECIPES` (keep the old ones), and
+     run `eval/view_head_quality.py` once to score search with it.
+
+Never reuse a recipe's name for new weights: the name is in the cache key, so
+old and new vectors would share it.
+"""
+import argparse
+import sys
+import time
+import zlib
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import torch
+
+import rig
+
+from src import pose
+from src.cachedir import load_run_params
+from src.embed_store import load_embedding_matrix_from_poses
+from src.embedder import WEIGHTS, VisionTower, apply_head
+from src.identity import split_model
+
+TOWER = "google/siglip2-so400m-patch16-384"
+LAMBDAS = (0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0)
+FOLDS = 5
+SHARD = 25
+
+
+# --- 1. features -------------------------------------------------------------
+
+def rel_of(ident):
+    return ident.rsplit("|", 2)[0]
+
+
+def features(args):
+    run = argparse.Namespace(**load_run_params(args.cache_dir),
+                             cache_dir=args.cache_dir)
+    poses = pose.load_pose_cache(args.cache_dir)
+    # the cache's own list: walk order, today's filter, and the vectors the
+    # production run wrote for the same models
+    cached, files, idents, _ = load_embedding_matrix_from_poses(
+        poses, run, Path(run.collection_root))
+    pick = set(np.linspace(0, len(files) - 1, min(args.n, len(files))).round().astype(int))
+    if args.also:
+        want = set(Path(args.also).read_text().splitlines())
+        pick |= {i for i, ident in enumerate(idents) if rel_of(ident) in want}
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    done = {r for f in out.glob("*.npz") for r in np.load(f)["rel"]}
+    todo = [i for i in sorted(pick) if rel_of(idents[i]) not in done]
+    print(f"{len(pick)} models picked of {len(files)}, {len(todo)} to do", flush=True)
+    if not todo:
+        return
+
+    def load(i):
+        rel = rel_of(idents[i])
+        path = next((p for p in (Path(r) / rel for r in args.root) if p.exists()),
+                    files[i])
+        try:
+            return rig.load(path)
+        except Exception as e:              # a bad mesh costs the sample one model
+            return e
+
+    teacher = rig.embedder(split_model(run.model)[0])
+    tower = VisionTower(args.tower, teacher.device)
+    renderer = rig.rig(run.render_size, run.views, run.elevations)
+    end, rows, n = time.monotonic() + args.minutes * 60, [], 0
+
+    def save():
+        if rows:
+            r, p, t, c, x = zip(*rows)
+            name = f"{zlib.crc32(r[0].encode()):08x}"
+            if args.pixels:                 # before the shard that marks it done
+                Path(args.pixels).mkdir(parents=True, exist_ok=True)
+                np.save(Path(args.pixels) / f"{name}.npy", np.stack(x))
+            np.savez(out / f"{name}.npz", rel=np.array(r),
+                     pooled=torch.stack(p).cpu().numpy(),
+                     target=torch.stack(t).float().cpu().numpy(), cached=np.stack(c))
+            rows.clear()
+
+    with ThreadPoolExecutor(1) as ahead:
+        nxt = ahead.submit(load, todo[0])
+        for k, i in enumerate(todo):
+            mesh = nxt.result()
+            if k + 1 < len(todo):
+                nxt = ahead.submit(load, todo[k + 1])
+            if isinstance(mesh, Exception):
+                print(f"  skipped {rel_of(idents[i])}: {mesh}", flush=True)
+                continue
+            images = rig.views(renderer, mesh, poses[idents[i]]["up"])
+            rows.append((rel_of(idents[i]), tower.pooled(images),
+                         teacher.embed_images(images), cached[i],
+                         np.stack(images) if args.pixels else None))
+            n += 1
+            if len(rows) == SHARD:
+                save()
+            if time.monotonic() > end:
+                break
+    save()
+    print(f"{n} models this sitting, {len(todo) - k - 1} left", flush=True)
+
+
+def load_features(d):
+    """{rel, pooled, target, cached} over a features directory, in path order."""
+    shards = [np.load(f) for f in sorted(Path(d).glob("*.npz"))]
+    z = {k: np.concatenate([s[k] for s in shards]) for k in shards[0].files}
+    order = np.argsort(z["rel"])
+    return {k: v[order] for k, v in z.items()}
+
+
+# --- 2. the fit --------------------------------------------------------------
+
+def kit(rel):
+    """publisher/kit: poses of one sculpt must not straddle a split."""
+    return "/".join(rel.split("/")[:-1][:2]) or rel
+
+
+def folds(rels):
+    return np.array([zlib.crc32(kit(r).encode()) % FOLDS for r in rels])
+
+
+def flat(a):
+    return torch.from_numpy(a.reshape(-1, a.shape[-1])).double()
+
+
+def fit_head(p, t, lam):
+    """Closed-form ridge on the residual; `lam` None fits the offset alone."""
+    m, s = p.mean(0), p.std(0) + 1e-6
+    d = t - torch.nn.functional.normalize(p, dim=-1)
+    b = d.mean(0)
+    if lam is None:
+        return m, s, torch.zeros(p.shape[1], t.shape[1], dtype=p.dtype), b
+    z = (p - m) / s
+    eye = torch.eye(z.shape[1], dtype=z.dtype)
+    return m, s, torch.linalg.solve(z.T @ z + lam * len(z) * eye, z.T @ (d - b)), b
+
+
+def cross_fit(z, lam):
+    """Every model's vectors from a head that never saw its kit."""
+    f, out = folds(z["rel"]), np.empty_like(z["target"])
+    for k in range(FOLDS):
+        head = fit_head(flat(z["pooled"][f != k]), flat(z["target"][f != k]), lam)
+        out[f == k] = apply_head(flat(z["pooled"][f == k]), *head).float() \
+            .numpy().reshape(out[f == k].shape)
+    return out
+
+
+def report(name, v, t):
+    c = (v * t).sum(-1)
+    per_model = c.mean(1)
+    print(f"  {name:22} cosine {c.mean():.4f}   worst 5% of models "
+          f"{np.percentile(per_model, 5):.4f}   worst {per_model.min():.4f}")
+    return c.mean()
+
+
+def fit(args):
+    from safetensors.torch import save_file
+
+    z = load_features(args.train)
+    n_kits = len({kit(r) for r in z["rel"]})
+    print(f"{len(z['rel'])} models, {n_kits} kits; {FOLDS} folds by kit, "
+          f"against {args.space} on the same pixels")
+    report("production cache", z["cached"], z["target"])
+    raw = z["pooled"] / np.linalg.norm(z["pooled"], axis=-1, keepdims=True)
+    report("no head", raw, z["target"])
+    report("offset only", cross_fit(z, None), z["target"])
+    scores = {lam: report(f"ridge {lam:g}", cross_fit(z, lam), z["target"])
+              for lam in LAMBDAS}
+    lam = max(scores, key=scores.get)
+    print(f"chosen: ridge {lam:g}")
+
+    head = fit_head(flat(z["pooled"]), flat(z["target"]), lam)
+    m, s, W, b = (x.float() for x in head)
+    WEIGHTS.mkdir(exist_ok=True)
+    path = WEIGHTS / f"{args.recipe}.safetensors"
+    if path.exists() and not args.overwrite:
+        sys.exit(f"{path} exists: a refit takes a new recipe name (docstring)")
+    save_file({"m": m, "s": s, "W": W.half().contiguous(), "b": b}, path, metadata={
+        "tower": args.tower, "space": args.space, "ridge": f"{lam:g}",
+        "models": str(len(z["rel"]))})
+    print(f"wrote {path}")
+    if args.unseen:
+        u = load_features(args.unseen)
+        print(f"{len(u['rel'])} models of a collection the head never saw:")
+        report("production cache", u["cached"], u["target"])
+        for name, w in (("head, as fitted", W), ("head, as written", W.half().float())):
+            v = apply_head(flat(u["pooled"]).float(), m, s, w, b)
+            report(name, v.numpy().reshape(u["target"].shape), u["target"])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--tower", default=TOWER)
+    sub = parser.add_subparsers(dest="step", required=True)
+    p = sub.add_parser("features")
+    p.add_argument("--cache-dir", required=True,
+                   help="a finished cache: its models, their poses and its "
+                        "render settings are what gets sampled")
+    p.add_argument("--n", type=int, default=800)
+    p.add_argument("--also", help="file of extra collection-relative paths")
+    p.add_argument("--root", action="append", default=[],
+                   help="look here first, a partial copy of the collection "
+                        "(repeatable)")
+    p.add_argument("--out", required=True)
+    p.add_argument("--pixels",
+                   help="also keep the rendered arrays here, one .npy per shard "
+                        "in the shard's order (6 MB a model at 8 views of 512 px), "
+                        "to fit another tower on the same pixels: a second render "
+                        "is not bit-identical")
+    p.add_argument("--minutes", type=float, default=600)
+    p = sub.add_parser("fit")
+    p.add_argument("--train", required=True)
+    p.add_argument("--unseen")
+    p.add_argument("--recipe", required=True)
+    p.add_argument("--space", default="google/siglip2-so400m-patch16-512")
+    p.add_argument("--overwrite", action="store_true",
+                   help="only before any cache holds this recipe's vectors")
+    args = parser.parse_args()
+    if args.step == "features":
+        features(args)
+        rig.exit_without_teardown()
+    fit(args)
+
+
+if __name__ == "__main__":
+    main()

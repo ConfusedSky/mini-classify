@@ -47,7 +47,7 @@ from pathlib import Path
 from src.naming import SKIP_TAGS, skip
 from src import identity
 from src.identity import (DEFAULT_ELEVATIONS, DEFAULT_MODEL,
-                          cache_key_from_identity)
+                          cache_key_from_identity, same_space)
 
 # Cache layout.
 EMBEDS_SUBDIR = "embeds"
@@ -230,6 +230,20 @@ def cache_key(f, args, up_token, root):
         args, up_token)
 
 
+def cached_embeds(embeds_dir, ident, args, up_token):
+    """The `.npy` holding this file's views, or None.
+
+    `args.model`'s own vectors first, then any `identity.same_space` stand-in.
+    The classifier's cache check and both index loaders ask through here, so
+    what counts as already embedded and what a query can see are one answer."""
+    for model in same_space(args.model):
+        p = Path(embeds_dir) / \
+            f"{cache_key_from_identity(ident, args, up_token, model)}.npy"
+        if p.exists():
+            return p
+    return None
+
+
 def total_views(args):
     return args.views * len(args.elevations)
 
@@ -264,7 +278,12 @@ def add_cache_args(parser, input_help):
                              "full ring of --views azimuths, so total views is the "
                              "product (default 20)")
     parser.add_argument("--render-size", type=int, default=512)
-    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--model", default=DEFAULT_MODEL,
+                        help="SigLIP checkpoint, optionally with a view recipe: "
+                             "google/siglip2-so400m-patch16-512+p16-384-h1 embeds "
+                             "views with a cheaper tower into the same space, and "
+                             "reads vectors either name wrote (identity.VIEW_RECIPES; "
+                             f"default {DEFAULT_MODEL})")
     parser.add_argument("--compile", action=argparse.BooleanOptionalAction, default=False,
                         help="torch.compile the image forward: ~1.09x embed throughput for "
                              "~1e-03 embedding drift, which flips only coin-toss margins "

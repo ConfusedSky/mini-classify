@@ -17,6 +17,7 @@ import pytest
 
 from src import cache_checker, pose
 from src.cache_checker import route
+from src.identity import cache_key_from_identity
 from src.messages import (
     CacheContext,
     CachedHit,
@@ -197,12 +198,12 @@ def build(tmp_path, case):
         embeds = tmp_path / "cache" / "embeds"
         embeds.mkdir(parents=True)
         token = pose.embed_cache_token(entry, case.up_axis)
-        if token != "unresolved":
+        # only a warm case names a file: a miss carries none
+        if token != "unresolved" and case.embed_cached:
             ident = pose.file_identity(f, root)
-            key = cache_checker.cache_key_from_identity(ident, args, token)
+            key = cache_key_from_identity(ident, args, token)
             cache_file = embeds / f"{key}.npy"
-            if case.embed_cached:
-                cache_file.touch()
+            cache_file.touch()
 
     n_views = args.views * len(args.elevations)
     rkey = cache_checker.render_key(f, root)
@@ -252,9 +253,36 @@ def test_route_keys_embed_cache_on_the_pose_up(tmp_path):
     case = Case("k", CachedHit, embed_cached=True, retires=True)
     f, ctx, _, cache_file = build(tmp_path, case)
     ident = pose.file_identity(f, ctx.root)
-    expected = cache_checker.cache_key_from_identity(ident, ctx.args, "0,1,0")
+    expected = cache_key_from_identity(ident, ctx.args, "0,1,0")
     assert cache_file.name == f"{expected}.npy"
     assert route(f, 0, ctx, arbiter_available=True).cache_file == cache_file
+
+
+@pytest.mark.parametrize("asked, held", [
+    ("google/siglip2-so400m-patch16-512+p16-384-h1",
+     "google/siglip2-so400m-patch16-512"),
+    ("google/siglip2-so400m-patch16-512",
+     "google/siglip2-so400m-patch16-512+p16-384-h1"),
+])
+def test_a_vector_from_the_same_space_is_a_hit(tmp_path, asked, held):
+    """Switching the view recipe re-embeds nothing that is already there, in
+    either direction, and a model holding both answers with the one asked for."""
+    f, ctx, _, _ = build(tmp_path, Case("s", EmbedRenderTask))
+    ctx.args.model = asked
+    ident = pose.file_identity(f, ctx.root)
+
+    def cache(model):
+        p = ctx.embeds_dir / \
+            f"{cache_key_from_identity(ident, ctx.args, '0,1,0', model)}.npy"
+        p.touch()
+        return p
+
+    cache("google/siglip2-so400m-patch14-384")       # another space entirely
+    assert type(route(f, 0, ctx, arbiter_available=True)) is EmbedRenderTask
+    stand_in = cache(held)
+    assert route(f, 0, ctx, arbiter_available=True).cache_file == stand_in
+    own = cache(asked)
+    assert route(f, 0, ctx, arbiter_available=True).cache_file == own
 
 
 def test_pose_changed_defaults_to_false(tmp_path):

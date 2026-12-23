@@ -185,7 +185,38 @@ DEFAULT_ELEVATIONS = [20.0]
 DEFAULT_MODEL = "google/siglip2-so400m-patch14-384"
 
 
-def cache_key_from_identity(ident, args, up_token):
+# Cheaper ways to embed a view that land in another checkpoint's space, by that
+# checkpoint. `<checkpoint>+<recipe>` is a model name like any other: the part
+# before the `+` names the text tower and the space, the part after it how the
+# views get there. `p16-384-h1` is siglip2-so400m-patch16-384's vision tower
+# through the linear head in `src/weights/p16-384-h1.safetensors`.
+#
+# A refitted head is a new recipe with its own h-number, never new weights under
+# an old name: the key hashes the name. Keep the old name listed for as long as a
+# cache holds its vectors, since `same_space` is how they are found.
+VIEW_RECIPES = {
+    "google/siglip2-so400m-patch16-512": ("p16-384-h1",),
+}
+
+
+def split_model(model):
+    """`(checkpoint, recipe or None)` for a model name."""
+    checkpoint, _, recipe = model.partition("+")
+    return checkpoint, recipe or None
+
+
+def same_space(model):
+    """`model`, then every other name whose vectors can stand in for its own.
+
+    Vectors in one space answer the same text embedding, so a cache may hold
+    several of these at once and a new recipe does not orphan the old vectors."""
+    checkpoint, _ = split_model(model)
+    names = (checkpoint, *(f"{checkpoint}+{r}"
+                           for r in VIEW_RECIPES.get(checkpoint, ())))
+    return [model, *(n for n in names if n != model)]
+
+
+def cache_key_from_identity(ident, args, up_token, model=None):
     """The embedding key for a file already reduced to its identity string.
 
     `ident` is byte-identical to pose.file_identity — rel|mtime|size — which
@@ -196,7 +227,10 @@ def cache_key_from_identity(ident, args, up_token):
 
     Every conditional token appends only when non-default, so keys written
     before each flag existed stay byte-identical and those (expensive) caches
-    survive."""
+    survive.
+
+    `model` asks for the key under another name than `args.model`, which is
+    how `cachedir.cached_embeds` looks for a `same_space` stand-in."""
     elev = "" if args.elevations == DEFAULT_ELEVATIONS else \
         "|e:" + ",".join(f"{e:g}" for e in args.elevations)
     # "pv" = per-view cache format: (n_views, dim) instead of one pooled vector.
@@ -208,7 +242,7 @@ def cache_key_from_identity(ident, args, up_token):
     # different numbers under the same pixels; like elev, the token appears
     # only when non-default.
     comp = "|compiled" if getattr(args, "compile", False) else ""
-    raw = (f"{ident}|{args.views}|{args.render_size}|{up_token}|{args.model}"
+    raw = (f"{ident}|{args.views}|{args.render_size}|{up_token}|{model or args.model}"
            f"|pv{elev}{comp}{ver}{rec}")
     return hashlib.sha1(raw.encode()).hexdigest()
 

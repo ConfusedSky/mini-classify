@@ -557,3 +557,91 @@ def test_gpu_parity_of_the_eval_rig_with_the_embedder():
     pil_diff = np.abs(pil_embeds - rig_embeds).max()
     print(f"PIL-input vs array-input max|diff| = {pil_diff:.3e}")
     assert np.allclose(pil_embeds, rig_embeds, rtol=0, atol=1e-3)
+
+
+# --- view recipes ------------------------------------------------------------
+
+SPACE = "google/siglip2-so400m-patch16-512"
+
+
+@pytest.fixture
+def recipe(monkeypatch, tmp_path):
+    """An Embedder on `SPACE+toy`: a tower that pools to each image's channel
+    means, twice over, and a head that only shifts. Returns it, the processor
+    the plain model preprocesses with, and the names each load asked for."""
+    from safetensors.torch import save_file
+    save_file({"m": torch.zeros(DIM), "s": torch.ones(DIM),
+               "W": torch.zeros(DIM, DIM).half(), "b": torch.arange(DIM).float()},
+              tmp_path / "toy.safetensors",
+              metadata={"tower": "tower/384", "space": SPACE})
+    monkeypatch.setattr(src.embedder, "WEIGHTS", tmp_path)
+    proc, asked = FakeProcessor(), []
+
+    class Tower:
+        config = types.SimpleNamespace(image_size=4)
+        to = eval = lambda self, *a: self
+
+        def __call__(self, pixel_values):
+            assert pixel_values.shape[-2:] == (4, 4)     # resized to the tower's
+            means = pixel_values.mean((2, 3))
+            return types.SimpleNamespace(pooler_output=torch.cat([means, means], 1))
+
+    def model(name, torch_dtype=None, local_files_only=False):
+        asked.append(name)
+        return FakeModel()
+
+    def tower(name, dtype=None, local_files_only=False):
+        asked.append(name)
+        return Tower()
+
+    mod = types.ModuleType("transformers")
+    mod.AutoModel = types.SimpleNamespace(from_pretrained=model)
+    mod.AutoProcessor = types.SimpleNamespace(
+        from_pretrained=lambda name, local_files_only=False: proc)
+    mod.SiglipVisionModel = types.SimpleNamespace(from_pretrained=tower)
+    monkeypatch.setitem(sys.modules, "transformers", mod)
+    return Embedder(["dragon"], f"{SPACE}+toy", device="cpu"), proc, asked
+
+
+def test_a_recipe_embeds_the_views_and_nothing_else(recipe):
+    """Text and pose tiles stay on the checkpoint named before the "+": the
+    pose gate's threshold was measured on its scores."""
+    emb, proc, asked = recipe
+    assert asked == [SPACE, "tower/384"]
+    tiles = _tiles(3)
+    emb.embed_tiles(EmbedTilesRequest(Path("m.stl"), 0, tiles))
+    assert proc.image_calls == [3]
+    # Flat colours, so the resize cannot move a channel mean.
+    colours = np.random.default_rng(0).integers(0, 256, (3, 1, 1, 3), np.uint8)
+    views = list(np.broadcast_to(colours, (3, 8, 8, 3)))
+    got = emb.embed_views(EmbedViews(Path("m.stl"), 0, _pose(), views)).embeds
+    assert proc.image_calls == [3]                       # not through the model
+
+    p = torch.from_numpy(colours[:, 0, 0]).float() / 127.5 - 1
+    l2 = torch.nn.functional.normalize
+    want = l2(l2(torch.cat([p, p], 1), dim=-1) + torch.arange(DIM), dim=-1)
+    assert torch.allclose(got, want, atol=1e-5)          # order, scaling, head
+
+    emb.embed_batch = 2
+    again = emb.embed_views(EmbedViews(Path("m.stl"), 0, _pose(), views)).embeds
+    assert torch.allclose(again, got)
+
+
+def test_a_query_tool_loads_only_the_text_space(recipe):
+    """The REPL and the server hand `load_siglip` whatever run-params.json
+    names, recipe included."""
+    _, _, asked = recipe
+    asked.clear()
+    load_siglip(f"{SPACE}+toy", "cpu")
+    assert asked == [SPACE]
+
+
+@pytest.mark.parametrize("name, why", [
+    (f"{SPACE}+nope", "no view recipe 'nope'"),
+    (f"{DEFAULT_MODEL}+toy", "maps into"),
+])
+def test_a_recipe_that_cannot_answer_is_refused(recipe, name, why):
+    """A head fitted into one space is noise in another, with no error of its
+    own: the shapes match."""
+    with pytest.raises(ValueError, match=why):
+        Embedder(["dragon"], name, device="cpu")
