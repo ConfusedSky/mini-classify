@@ -216,8 +216,9 @@ class Transport(Protocol):            # src/transport.py
   with the fewest unanswered tasks; every later task for it, and its `Release`,
   go to the child holding its mesh.
   * A child that dies or wedges becomes a `ChildLost` on `results`, naming the
-    file it was drawing. Only that one fails: sent on, a mesh that kills would
-    take every child in turn. What else it had queued goes to the others at once,
+    file it was drawing, which a counter in shared memory tells. Only that one
+    fails: sent on, a mesh that kills would take every child in turn. Whatever
+    else it owed goes to the others at once, drawn but unsent answers included,
     and its files that are parked or have a forward running are parsed again by
     another child when they need one. The last child's `ChildLost` names all it
     owed. Under `stopping` the driver writes no rows for it, like any other

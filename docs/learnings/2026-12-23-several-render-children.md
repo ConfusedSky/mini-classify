@@ -95,16 +95,31 @@ On the 219 hand-labelled meshes (`labels/`) three children move no pick: 185 of 
 201 poolable labels are right, as on the base, and 42 models fall under the gate on
 each, though not all the same ones. One run each.
 
+Search, on the renderer pilot (28 queries; 279 of its 301 models, as the walk skips
+the rest by name today; `balanced`). `embed-cache512` itself scores 0.8801:
+
+| nDCG@20 | as is | unjudged results dropped | top-10 shared with `embed-cache512` |
+|---|---|---|---|
+| main | 0.8667 | 0.8746 | 9.11 |
+| the base branch, files reversed | 0.8664 | 0.8745 | 9.11 |
+| three children | 0.8639, 0.8660 | 0.8691, 0.8711 | 9.07, 9.14 |
+
+Two runs of the pool differ by 0.002 between themselves, and sit up to 0.006
+below the two references. That is close to the scatter but on the same side four
+times out of four, so a loss of a few thousandths is not ruled out. The vectors
+give no reason for one: they drift from `embed-cache512` by a median 1 - cosine of
+6.7e-04 in the first run, against 9.2e-04 for the reversed base.
+
 ## When things go wrong
 
 The real CLI on 16 files with three children, interrupted at the sixth forward:
 
 | | outcome |
 |---|---|
-| one child SIGKILLed, view forwards running | its 2 unanswered files got error rows; the other 14 finished on the remaining two |
+| one child SIGKILLed, view forwards running | 1 error row, 15 finished on the remaining two |
 | one child SIGKILLed, tile forwards running | 1 error row, 15 finished |
-| one child SIGSTOPped, `STALL_S` cut to 15 s | 2 error rows, 14 finished, 11.3 s to the end of the run |
-| Ctrl-C to the process group | no error rows, finished files written, exit in 5.2 s, as with one child |
+| one child SIGSTOPped, `STALL_S` cut to 15 s | 1 error row, 15 finished, 15.1 s to the end of the run |
+| Ctrl-C to the process group | no error rows, finished files written, exit in 5.3 s, as with one child |
 | Ctrl-C twice | exit in 0.3 s, no error rows, rows and pose cache on disk |
 
 No run hung and no process was left behind. `tests/test_render_pool.py` repeats
@@ -122,7 +137,12 @@ the run waits for it.
 So a pool also survives what still ends a run with one child: a wedge costs the
 file that child was drawing, and the walk goes on. That file fails even when it may
 be innocent. Sent on to another child, a mesh that kills would take each in turn.
-What the lost child had queued behind it does go on: nothing had started on it.
+Everything else it owed does go on.
+
+**Which file it was drawing is not the first one unanswered.** While the parent is
+busy, finished answers wait inside the child and die with it. Failing the oldest
+one handed the mesh that kills to the next child, and in a test it took all three.
+The child now counts the tasks it takes in shared memory, which outlives a SIGKILL.
 
 ## Memory
 

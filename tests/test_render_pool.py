@@ -169,10 +169,7 @@ def test_a_killed_child_fails_only_the_file_it_was_drawing(pool, monkeypatch, ca
     rig = run_driver(monkeypatch, p, files=20)
     lost = failed(rig)
     assert set(lost.values()) <= {"render child exited with code -9"}
-    if how == "die":
-        assert set(lost) == {4}
-    else:                               # its result was out, and it may have had
-        assert 4 not in lost and len(lost) <= 1                 # another queued
+    assert set(lost) == ({4} if how == "die" else set())    # its result was out
     assert len(rig.done.rows) == 20, "the walk must go on without it"
     assert "2 children left" in capsys.readouterr().err
 
@@ -186,10 +183,7 @@ def test_a_wedged_child_fails_only_the_file_it_was_drawing(pool, monkeypatch, ho
     rig = run_driver(monkeypatch, p, files=60)
     lost = failed(rig)
     assert set(lost.values()) <= {"render child stopped responding"}
-    if how == "stop":
-        assert set(lost) == {4}
-    else:
-        assert 4 not in lost and len(lost) <= 1
+    assert set(lost) == ({4} if how == "stop" else set())
     assert len(rig.done.rows) == 60
     assert p.exitcode == -signal.SIGKILL and p.pid == []
 
@@ -206,13 +200,26 @@ def test_what_a_child_sent_before_it_died_is_read_first(pool):
     assert p.exitcode is None
 
 
-def test_what_a_lost_child_had_queued_goes_to_the_others(pool):
-    p = pool(2, {(0, "PoseRenderTask"): "die late"})
+def test_only_the_task_that_killed_a_child_is_not_sent_on(pool):
+    """0 is drawn but its answer is still in the child, 2 kills it, 4 waits.
+    Failing 0 instead would hand 2 to the other child."""
+    p = pool(2, {(2, "PoseRenderTask"): "die"})
     for i in range(6):
-        p.send(pose_task(i))            # 0, 2 and 4 to the child that dies
+        p.send(pose_task(i))            # 0, 2 and 4 to one child
+    p.procs[0].join(30)                 # nobody reads until it is dead
     got = [take(p) for _ in range(6)]
-    assert [m.files for m in got if isinstance(m, ChildLost)] == [((0, f(0)),)]
-    assert {m.index for m in got if isinstance(m, PoseTiles)} == {1, 2, 3, 4, 5}
+    assert [m.files for m in got if isinstance(m, ChildLost)] == [((2, f(2)),)]
+    assert {m.index for m in got if isinstance(m, PoseTiles)} == {0, 1, 3, 4, 5}
+
+
+def test_a_child_that_dies_before_any_task_costs_no_file(pool):
+    p = pool(2)
+    p.procs[0].kill()                   # still starting up
+    for i in range(4):
+        p.send(pose_task(i))
+    got = [take(p) for _ in range(5)]
+    assert [m.files for m in got if isinstance(m, ChildLost)] == [()]
+    assert {m.index for m in got if isinstance(m, PoseTiles)} == {0, 1, 2, 3}
 
 
 def test_an_idle_child_is_not_wedged_when_work_comes(pool, monkeypatch):
@@ -325,6 +332,7 @@ def test_a_wedge_that_outlives_sigkill_is_abandoned_when_it_is_lost(monkeypatch)
     p.procs = {k: Unreapable() for k in range(2)}
     monkeypatch.setattr(process, "_children", set(p.procs.values()))
     p.send(pose_task(0))
+    p.tasks[0].taken.value = 1          # and stuck on it
     time.sleep(0.15)
     lost = p.recv_nowait()
     assert lost == ChildLost("stopped responding", ((0, f(0)),))

@@ -2,7 +2,7 @@
 
 A `RenderPool` is the driver's `tasks`, its `results` and its `child` at once.
 It decides which child gets a task, and it turns the loss of one child into a
-`ChildLost` naming only the file that child was drawing; what it had queued
+`ChildLost` naming only the file that child was drawing; everything else it owed
 goes to the others. The driver's own dead-child path runs when no child is left.
 
 Every child has its own pair of queues. On a shared `results` queue, a child
@@ -11,6 +11,7 @@ bytes would complete, and a write lock nobody releases.
 """
 from __future__ import annotations
 
+import multiprocessing as mp
 import os
 import signal
 import sys
@@ -22,6 +23,7 @@ import psutil
 
 from src import driver
 from src.messages import ChildLost, ChildStages, EndOfInput, Release, RenderConfig
+from src.transport import MpQueueTransport
 
 MALLOC = {"MALLOC_MMAP_THRESHOLD_": str(4 << 30),
           "MALLOC_TRIM_THRESHOLD_": str(8 << 30)}
@@ -55,15 +57,33 @@ def _malloc_env():
             del os.environ[k]
 
 
+class _Tasks(MpQueueTransport):
+    """Counts the tasks the child has taken where the parent can still read it
+    after a SIGKILL. The first unanswered task is not the one that killed it: a
+    drawn answer waits in the child, and dies there, while the parent is busy."""
+
+    def __init__(self):
+        super().__init__()
+        self.taken = mp.get_context("spawn").RawValue("i", 0)
+
+    def recv(self, timeout=None):
+        m = super().recv(timeout)
+        if m is not None and not isinstance(m, (Release, EndOfInput)):
+            self.taken.value += 1
+        return m
+
+
 class RenderPool:
     def __init__(self, n: int, window: int | None = None):
         self.window = window or window_for(n)
-        self.tasks, self.results = zip(
-            *(driver.make_transports(self.window) for _ in range(n)))
+        # unbounded and bounded, for the reasons in `driver.make_transports`
+        self.tasks = [_Tasks() for _ in range(n)]
+        self.results = [MpQueueTransport(maxsize=self.window) for _ in range(n)]
         self.procs = {}                 # child -> its process, until it is lost
         self._codes = []                # exit codes of the ones no longer there
         self._owner: dict[int, int] = {}          # index -> child with its mesh
-        self._pending: list[dict] = [{} for _ in range(n)]   # index -> task
+        self._sent = [0] * n
+        self._pending: list[dict] = [{} for _ in range(n)]  # index -> (nth, task)
         self._progress = [0.0] * n      # read only while the child has pending
         self._next = 0                  # whose pipe to read first
         self._ended = False
@@ -102,7 +122,8 @@ class RenderPool:
             self._owner[msg.index] = k
         if not self._pending[k]:
             self._progress[k] = driver.now()
-        self._pending[k][msg.index] = msg
+        self._sent[k] += 1
+        self._pending[k][msg.index] = self._sent[k], msg
         self.tasks[k].send(msg)
 
     def close(self) -> None:
@@ -155,11 +176,12 @@ class RenderPool:
         driver._join_child(p, self.tasks[k])        # bounded, and abandons it
         self._codes.append(-signal.SIGKILL if p.exitcode is None else p.exitcode)
         why = "stopped responding" if wedged else f"exited with code {p.exitcode}"
-        owed = list(self._pending[k].values())
-        # Tasks are answered in order, so only the first was started. It fails
-        # even if it may be innocent: sent on, a mesh that kills would take
-        # every child in turn.
-        lost, rest = (owed[:1], owed[1:]) if self.procs else (owed, [])
+        taken = self.tasks[k].taken.value
+        lost, rest = [], []
+        for nth, task in self._pending[k].values():
+            # The one it was on fails even if it may be innocent: sent on, a
+            # mesh that kills would take every child in turn.
+            (lost if nth == taken or not self.procs else rest).append(task)
         print(f"render child {p.pid} {why}; {len(lost)} files failed, "
               f"{len(rest)} sent on, {len(self.procs)} children left",
               file=sys.stderr)
