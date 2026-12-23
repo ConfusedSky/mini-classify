@@ -633,6 +633,32 @@ def test_evicting_the_visible_mesh_keeps_the_scene_consistent(rig):
     assert r.scene._visible == "m3"                # no dangling reference to m2
 
 
+@pytest.mark.parametrize("fails_in", ["views", "eviction"])
+def test_a_remove_that_fails_costs_one_file(rig, monkeypatch, fails_in):
+    """The entry has to be gone from the bookkeeping by then, or every later
+    mesh that needs the room fails on it too."""
+    r, _ = rig(make_cfg(budget_bytes=100))
+    real, broken = r.scene.remove, []
+
+    def remove(name):
+        if name == "m1":
+            broken.append(name)
+            raise RuntimeError("Filament")
+        real(name)
+    monkeypatch.setattr(r.scene, "remove", remove)
+    up = (0.0, 0.0, 1.0)
+    if fails_in == "views":
+        with pytest.raises(RuntimeError):
+            r.views(lm(60, "a.stl"), 1, up)
+    else:
+        r.pose_tiles(lm(60, "a.stl"), 1)
+        r.release(1)
+        with pytest.raises(RuntimeError):
+            r.views(lm(60, "b.stl"), 2, up)
+    r.views(lm(60, "c.stl"), 3, up)
+    assert broken == ["m1"] and list(r.resident) == ["m3"]
+
+
 # --- saving (the child owns writing renders) ---------------------------------
 
 def test_save_renders_writes_under_the_render_key(rig, tmp_path):

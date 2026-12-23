@@ -385,10 +385,12 @@ class Renderer:
             rm = self.resident[name]
             if rm.in_flight:
                 continue
-            if rm.uploaded:                                 # `views` may have
-                self.scene.remove(name)                     # removed it already
+            # Out of the LRU before the scene, or a remove that raises is met
+            # again by every later mesh that needs the room.
             del self.resident[name]
             total -= rm.nbytes
+            if rm.uploaded:                                 # `views` may have
+                self.scene.remove(name)                     # removed it already
 
     # --- rendering -----------------------------------------------------------
 
@@ -450,8 +452,8 @@ class Renderer:
             self.scene.turn(name, R)
             return self._shoot(cams)
         finally:
+            rm.uploaded = False      # first: a remove that raises must not be retried
             self.scene.remove(name)
-            rm.uploaded = False
 
     # --- saving (the child owns writing renders — data_structures Q2) --------
 
