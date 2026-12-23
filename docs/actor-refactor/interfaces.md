@@ -167,8 +167,11 @@ arrow above) and `done.on` (rows and retirement — not always both; the
 ```python
 class Transport(Protocol):            # src/transport.py
     def send(self, msg) -> None       # blocks only if bounded and full
-    def recv_nowait(self):            # a message, or None if empty
-    def recv(self, timeout=None):     # a message; None = nothing arrived
+    def recv_nowait(self):            # a message, or None if no whole one
+                                      # is in yet; never sleeps
+    def recv(self, timeout=None):     # a message; None = no whole one in time.
+                                      # The timeout holds partway through one,
+                                      # which is kept for the next call
     def close(self) -> None           # drop: cancel_join_thread + close —
                                       # unflushed pickles are abandoned, so an
                                       # aborting parent cannot be held open by
@@ -386,8 +389,7 @@ class Poser:
 
 * `on_tiles` stashes `(geo_scores, tiles-grid)` keyed by index and returns
   the embed request — it cannot finish without the Embedder.
-* `on_tile_embeds` pulls the tensor off the GPU (the one
-  `.float().cpu().numpy()`), runs `upright_scores` → `combine_up`, records
+* `on_tile_embeds` runs `upright_scores` → `combine_up`, records
   the resolved `Pose` through `record_pose` — **`Done`'s write API, not a
   dict reference** (I9) — and returns `Resolved(file, index)`, or `None`
   having parked the file on a submitted arbiter `Future` (Q1 of the
@@ -457,23 +459,32 @@ mid-abort and extend the very wait being spent. `wait=False` over
 timeout to the caller (`FOLD_S`) instead of surrendering it to a pool that
 has no notion of the 300 s transport deadline.
 
-### Embedder — synchronous, owns the GPU
+### Embedder — launches forwards, owns the GPU
 
 ```python
 class Embedder:
-    text_embeds: torch.Tensor                     # read-only after __init__
+    text_embeds: torch.Tensor                     # read-only after __init__,
+                                                  #   on the host like the rest
     up_T: np.ndarray; down_T: np.ndarray          # handed to Poser at wiring
     front_T: torch.Tensor; back_T: torch.Tensor   # handed to Done for
                                                   #   front_view (D-R1-2)
-    def embed_tiles(self, m: EmbedTilesRequest) -> TileEmbeds
-    def embed_views(self, m: EmbedViews) -> Embedded
+    def embed_tiles(self, m: EmbedTilesRequest) -> Launched   # of TileEmbeds
+    def embed_views(self, m: EmbedViews) -> Launched          # of Embedded
+
+class Launched:
+    message: TileEmbeds | Embedded     # embeds is a host tensor, garbage until
+    def ready(self) -> bool            #   the forward has been waited on
+    def wait(self) -> None
 ```
 
-Both methods block for the forward pass — in v1 that *is* the pipeline's
-pacing, and torch releases the GIL, so the child renders on. `--compile`
-wraps `get_image_features` here and nowhere else. If instrumentation ever
-shows the parent starving the 4060, a queue goes in front of these two
-methods and nothing else changes.
+Both methods block for the preprocessing and return at the launch; the driver
+keeps `AHEAD` forwards in flight and lands them oldest first, so the parent
+preprocesses and scores while the 4060 works. Two details make the overlap
+real, and dropping either silently serialises it: the input is copied from
+**pinned** memory (a pageable copy waits for the forward in progress), and the
+host copy of the result is queued **at launch** (asked for later, it would sit
+behind the next forward on the same stream). `--compile` wraps
+`get_image_features` here and nowhere else.
 
 Pixels reach the forward through `Preprocessor`. At the tower's native size
 the processor is a function of one byte, so its own output becomes a 256-entry
@@ -547,7 +558,7 @@ class DriverState:                            # the container three passes asked
     admitted_files: dict[int, Path]           # O1): drain and fail_outstanding
     last_progress: float                      # write drv.* attributes, which
     child_failed: bool = False                # Python scoping cannot silently
-                                              # rebind as locals. Lives in
+    launched: deque[Launched]                 # rebind as locals. Lives in
                                               # src/driver.py — bookkeeping,
                                               # not a message.
 
@@ -667,7 +678,11 @@ to stop a scoping bug. The map is **new bookkeeping, deliberately
 unpruned** (M2): pruning would need `Done` to call back into the driver
 on retirement, the coupling I10 avoided, and unpruned it holds one `Path`
 per admitted file — ~1758 at the end of a full run, nothing. Two
-subtractions read it, and they differ by exactly the parked set:
+subtractions read it, and they differ by exactly the parked set. Both leave
+out a file whose forward is in `launched`: the child has answered for it, so
+its silence says nothing about the child and its death costs the file nothing.
+When such a file lands on a task the child must serve, `dispatch` sends it and
+the file is owed again:
 
 * `outstanding()` — the map minus `Done`'s `retired_ids`, **filtered to
   files that still need the child** (M4). The filter reads two things by
@@ -721,18 +736,38 @@ an unguarded drain would regress that, and a naive guard would admit
 without retiring, which is I1's hang wearing a different hat.
 
 ```python
+def land():                         # the oldest forward, inside the same
+    x = drv.launched.popleft()      # Failure+drop guard as the match arms below:
+    x.wait()                        # a CUDA error surfaces here, not at launch
+    match x.message:
+        case TileEmbeds():
+            out = poser.on_tile_embeds(x.message)
+            if out is not None: dispatch(out)              # task, or Retired
+        case Embedded():            done.on(x.message)
+
 def drain(block):                   # driver state is written as drv.* (O1): an
                                     # attribute write cannot become a shadowing
                                     # local the way N4's bare name did
-    while (m := results.recv(SHORT) if block else results.recv_nowait()) \
-            is not None:                                   # not truthiness (J8)
+    while True:                     # at most ONE wait per call, on the pipe or on
+                                    # the oldest forward: whatever it brings may
+                                    # have retired a file, and then the walk has a
+                                    # slot to fill
+        if drv.launched and land(wait=block and len(drv.launched) >= AHEAD):
+            block = False; continue                        # False: still running
+        if len(drv.launched) >= AHEAD:                     # no room to launch
+            emptied = False; break                         # another: go admit
+        dead = child.exitcode is not None                  # BEFORE the recv, so a
+        m = (results.recv(POLL if drv.launched else SHORT) # last message sent on
+             if block else results.recv_nowait())          # the way out is read
+        if m is None: emptied = True; break                # not truthiness (J8)
+        block = False
         drv.last_progress = now()
         try:
             match m:
                 case PoseTiles():
-                    out = poser.on_tile_embeds(embedder.embed_tiles(poser.on_tiles(m)))
-                    if out is not None: dispatch(out)      # task, or Retired
-                case EmbedViews():          done.on(embedder.embed_views(m))
+                    drv.launched.append(embedder.embed_tiles(poser.on_tiles(m)))
+                case EmbedViews():
+                    drv.launched.append(embedder.embed_views(m))
                 case Rendered() | Failure(): done.on(m)
         except Exception as e:
             done.on(Failure(m.file, m.index, str(e)))      # retire, never crash
@@ -759,11 +794,13 @@ def drain(block):                   # driver state is written as drv.* (O1): an
                                     # anything (the wedge O2 protected), owed()
                                     # is non-empty and no reset happens, so a
                                     # mid-run fold still cannot save a wedge.
-    if outstanding() and (child.exitcode is not None or
+    if emptied and outstanding() and (dead or
             (child_owed() and now() - drv.last_progress > STALL_S)):
         fail_outstanding()          # LAST, after the recv loop AND poll (M1):
                                     # a result already in the pipe is consumed
-                                    # first and never mis-blamed, and both
+                                    # first and never mis-blamed (`emptied`: a
+                                    # drain that left messages there for want of
+                                    # a launch slot decides nothing), and both
                                     # blocking loops route through drain. The
                                     # stall half watches child_owed() (N1); the
                                     # outer outstanding() guard keeps a dead
@@ -780,10 +817,12 @@ harmlessly, and it runs at the end of `drain` where no caller is
 mid-iteration over the same indices. It also sets `drv.child_failed`, the
 flag that stops the walker admitting to a dead child (N3). Names, so
 nobody hunts for them (N6): `STALL_S` is a driver constant beside
-`WINDOW`, `SHORT`, and the abort path's `FOLD_S`, and `now()` is
+`WINDOW`, `AHEAD`, `SHORT`, and the abort path's `FOLD_S`, and `now()` is
 `time.monotonic()`.
 
-(`results.recv` with a short timeout when blocking — the `Transport`
+(`results.recv` with a short timeout when blocking, and a shorter one while a
+forward runs, since nothing wakes on a pipe and a CUDA event together — the
+`Transport`
 protocol has no iterator, I16 — and every produced task flows through the
 one `dispatch`, not two paths.)
 
@@ -845,6 +884,10 @@ tasks.close()               # cancel_join_thread: unflushed pickles must not
                             #   hold the process open (I6)
 child: daemon, join(timeout) — abandoned renders are debug artifacts
 ```
+
+Forwards still in `launched` are dropped, like every other in-flight file:
+landing tiles could submit an arbiter call after the arbiter's shutdown, and a
+dropped file has no row, so the next run picks it up.
 
 **Why the wait is not a concession.** Cancelling the queue and abandoning
 the in-flight calls — the obvious shape, and today's — pays for up to eight

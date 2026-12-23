@@ -188,8 +188,8 @@ def embed(e: Embedder, images, batch=0) -> np.ndarray:
     """Row-normalised embeddings as float32 numpy — `Embedder.embed_images`.
 
     The Embedder returns a device tensor because that is what production's
-    consumers want (Done scores against it on the GPU). Every harness here
-    scores in numpy instead, so the `.float().cpu().numpy()` lands once, here.
+    consumers want (`Launched` queues the host copy behind the forward). Every
+    harness here scores in numpy, so the `.float().cpu().numpy()` lands once, here.
     `tests/test_embedder.py` pins this against `embed_tiles`/`embed_views` —
     that assertion is what makes "the harnesses measure the production forward
     pass" a checked claim rather than a comment.

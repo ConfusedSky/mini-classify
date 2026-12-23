@@ -22,8 +22,7 @@ here building the task itself is exactly what reintroduces it.
 The Poser consumes geometry *scores* (computed child-side) and tiles, never
 the mesh; it holds no root and derives no identities — resolved poses go out
 through `record_pose`, Done's write API (I9/J6). The one torch touch is
-pulling `TileEmbeds.embeds` off the GPU (`.float().cpu().numpy()`), which
-needs no torch import. The contact sheet's PIL conversion happens here
+reading `TileEmbeds.embeds` as numpy, which needs no torch import. The contact sheet's PIL conversion happens here
 (`Image.fromarray` over the grid's first column) because arrays are what
 cross the process boundary.
 """
@@ -114,7 +113,7 @@ BREAKER_WINDOW_S = 60.0
 
 Vertex quota is a *rate*, refilled per minute (`--arbiter-min-interval` exists
 because the 2026-08-19 incident was a storm, not an outage): effective
-concurrency is WINDOW = 3 and VLM_BACKOFF makes five consecutive rate-limited
+concurrency is `--arbiter-workers`, at most WINDOW, and VLM_BACKOFF makes five consecutive rate-limited
 folds reachable in well under a minute, so N alone would let a sub-minute
 storm zero out an overnight run's arbitration (review 2, confirmed by Masa
 2026-08-21)."""
@@ -185,7 +184,7 @@ class Poser:
         *moved* the answer. The resolved pose is recorded through record_pose
         BEFORE any park — that recording is settle's abandonment floor (I15)."""
         geo_scores, grid, force_escalate = self._stash.pop(m.index)
-        embeds = m.embeds.float().cpu().numpy()        # the one GPU pull
+        embeds = m.embeds.float().cpu().numpy()
         sig = pose.upright_scores(embeds, self.up_T, self.down_T) \
                   .reshape(len(grid), -1).mean(axis=1)
         geo_idx, ratio, _best = pose.rank_up_scores(geo_scores)

@@ -16,8 +16,8 @@ it:
   `Done.retired_ids` makes the count idempotent (J2), so the accounting cannot
   go negative and finish the run early.
 * **The parent never blocks on a send** (invariant 5): `tasks` is unbounded,
-  `results` is bounded at the admission window, and admission is the only
-  thing that waits. Both halves are constructed by `make_transports` below
+  `results` is bounded at the admission window, and backpressure is admission's
+  alone. Both halves are constructed by `make_transports` below
   rather than at the call site, and the blocking/non-blocking drain split is
   visible to the tests — a fake whose two recv methods were one method hid it
   for a whole wave (F-3).
@@ -39,6 +39,7 @@ import signal
 import sys
 import threading
 import time
+from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -53,7 +54,7 @@ if TYPE_CHECKING:
 
     from src.arbiter import Arbiter
     from src.done import Done
-    from src.embedder import Embedder
+    from src.embedder import Embedder, Launched
     from src.poser import Poser
 
 from src import instrument
@@ -75,22 +76,32 @@ from src.messages import (
     Rendered,
     Resolved,
     Retired,
+    TileEmbeds,
 )
 from src.transport import MpQueueTransport, Transport
 
 # --- the driver's constants (named together so nobody hunts for them, N6) ----
 
-WINDOW = 3
+WINDOW = 6
 """Admitted-but-unretired files. One knob: it bounds the child's backlog
 (every task holds its slot until its result or `Rendered` ack returns, §P2.3),
-it is the `results` queue depth, and residency depth follows it — the
-roundtrip spike resolved to three resident meshes at 88% busy, and the hard
-worst case is WINDOW x the heaviest mesh (data_structures.md §residency)."""
+it is the `results` queue depth, and residency depth follows it. Deep enough
+that the child still has files to render while the parent holds AHEAD of them;
+the hard worst case is WINDOW x the heaviest mesh (data_structures.md
+§residency)."""
+
+AHEAD = 2
+"""Forwards launched before the oldest has to land. The second is what the
+4060 works on while the parent scores the first and preprocesses a third."""
 
 SHORT = 0.25
 """How long a blocking drain sleeps in one `recv` before looking at the world
 again (the `Transport` protocol has no iterator, I16). Not a deadline: the
 liveness checks below run once per pass, so this is only how often they run."""
+
+POLL = 0.004
+"""SHORT while a forward is running: nothing wakes on a pipe and a CUDA event
+together, so this is how late the parent can notice either."""
 
 STALL_S = 240.0
 """No progress on work the child *owes*, past this, is treated as death
@@ -156,6 +167,7 @@ class DriverState:
     admitted_files: dict[int, Path] = field(default_factory=dict)
     last_progress: float = 0.0
     child_failed: bool = False
+    launched: deque[Launched] = field(default_factory=deque)   # oldest first
 
 
 @dataclass
@@ -309,26 +321,64 @@ def run(cfg: DriverConfig) -> None:
     def _next(block: bool):
         if not block:
             return results.recv_nowait()
+        if drv.launched:                 # apart, so `results-wait` keeps
+            with stage("gpu-wait"):      # meaning the 4060 has nothing to do
+                return results.recv(POLL)
         with stage("results-wait"):
             return results.recv(SHORT)
 
+    def land(wait: bool) -> bool:
+        """Finish the oldest forward: the ensemble for tiles, the row and the
+        `.npy` for views. False if it is still running and `wait` is not set."""
+        launched = drv.launched[0]
+        m = launched.message
+        try:
+            if not wait and not launched.ready():   # inside the guard: asking
+                return False                        # can raise a CUDA error too
+            with stage("gpu-wait"):
+                launched.wait()
+            match m:
+                case TileEmbeds():
+                    with stage("pose-embed"):
+                        out = poser.on_tile_embeds(m)
+                    if out is not None:             # None: parked on the arbiter
+                        dispatch(out)
+                case Embedded():
+                    done.on(m)
+        except Exception as e:                      # the same guard as the
+            done.on(Failure(m.file, m.index, str(e)))   # match arms below
+            poser.drop(m.index)
+        drv.launched.popleft()
+        return True
+
     def drain(block: bool) -> None:
-        while (m := _next(block)) is not None:      # not truthiness (J8)
+        """Take in everything that has arrived. `block` allows one wait, for a
+        message or for the oldest forward, and then goes back to the walk: a
+        retirement leaves a slot open, and the child renders nothing for it
+        until the walk admits a file."""
+        while True:
+            if drv.launched and land(wait=block and len(drv.launched) >= AHEAD):
+                block = False
+                continue
+            if len(drv.launched) >= AHEAD:
+                emptied = False
+                break
+            dead = child.exitcode is not None       # read BEFORE the pipe: a
+            m = _next(block)                        # child that sends and then
+            if m is None:                           # dies has its result read
+                emptied = True                      # on the next pass
+                break
+            block = False
             drv.last_progress = now()
             try:
                 match m:
                     case PoseTiles():
-                        # embed_tiles returns at the async launch; the
-                        # forward's wait is on_tile_embeds' `.cpu()`
                         with stage("pose-embed"):
-                            embeds = embedder.embed_tiles(poser.on_tiles(m))
-                            out = poser.on_tile_embeds(embeds)
-                        if out is not None:         # None: parked on the arbiter
-                            dispatch(out)
+                            drv.launched.append(
+                                embedder.embed_tiles(poser.on_tiles(m)))
                     case EmbedViews():
                         with stage("embed"):
-                            embedded = embedder.embed_views(m)
-                        done.on(embedded)
+                            drv.launched.append(embedder.embed_views(m))
                     case Rendered() | Failure():
                         done.on(m)
                     case _:
@@ -364,8 +414,8 @@ def run(cfg: DriverConfig) -> None:
                                           # — the wedge O2 protects — owed is
                                           # non-empty and no reset happens, so a
                                           # mid-run fold still cannot save one.
-        if (outstanding() and not stopping.is_set()
-                and (child.exitcode is not None
+        if (emptied and outstanding() and not stopping.is_set()
+                and (dead
                      or (owed
                          and now() - drv.last_progress > STALL_S))):
             fail_outstanding(wedged=child.exitcode is None)
@@ -375,12 +425,18 @@ def run(cfg: DriverConfig) -> None:
             # the next run picks those files up. Without this guard a Ctrl-C
             # that races the liveness check manufactures error rows, which are
             # retirements and therefore outlive the run that invented them.
-            # LAST, after the recv loop AND poll (M1): a result already in the
-            # pipe is consumed first and never mis-blamed. The outer
-            # outstanding() guard keeps a dead child's exitcode from re-firing
-            # over an empty set every drain (N6).
+            # LAST, after the recv loop AND poll (M1), and only once the pipe
+            # is `emptied`: a result already in it is consumed first and never
+            # mis-blamed. The outer outstanding() guard keeps a dead child's
+            # exitcode from re-firing over an empty set every drain (N6).
 
     # --- the two subtractions, differing by exactly the parked set -----------
+    # Neither counts a launched file: the child has answered for it, and a dead
+    # one cannot cost it the pixels already here. If its next step is a task,
+    # `land` sends it and the file is owed again.
+
+    def launched() -> set[int]:
+        return {x.message.index for x in drv.launched}
 
     def outstanding() -> list[tuple[int, Path]]:
         """Who to fail when the child is gone: admitted, unretired, and still
@@ -388,8 +444,9 @@ def run(cfg: DriverConfig) -> None:
         nothing further — its paid answer folds and retires it as `Retired` on
         its own — so it is excluded; in every other mode its next step is an
         `EmbedRenderTask` a dead child cannot serve."""
+        held = launched()
         return [(i, f) for i, f in drv.admitted_files.items()
-                if i not in done.retired_ids
+                if i not in done.retired_ids and i not in held
                 and not (cfg.skip_embed and i in poser.parked)]
 
     def child_owed() -> list[tuple[int, Path]]:
@@ -399,8 +456,10 @@ def run(cfg: DriverConfig) -> None:
         where the child is idle by construction (I1), always does — which is
         what keeps the stall clock from running against arbiter latency
         (24 s mean, 45 s p95)."""
+        held = launched()
         return [(i, f) for i, f in drv.admitted_files.items()
-                if i not in done.retired_ids and i not in poser.parked]
+                if i not in done.retired_ids and i not in held
+                and i not in poser.parked]
 
     def fail_outstanding(wedged: bool) -> None:
         """A wedged child is killed first — the drain path's join is untimed
@@ -566,7 +625,10 @@ def _abort(cfg: DriverConfig) -> None:
     starts new work mid-abort (I7); the pose cache — the only artifact whose
     loss costs money — is durable *before* the one long wait, which is what
     bounds a second Ctrl-C's damage to the calls it interrupts; and the second
-    flush picks up whatever `settle` recovered."""
+    flush picks up whatever `settle` recovered.
+
+    Launched forwards are dropped with the rest of the in-flight work: landing
+    tiles could submit a new arbiter call, and the next run embeds them again."""
     poser, done = cfg.poser, cfg.done
     cfg.arbiter.shutdown()
     poser.fold_done()
