@@ -403,7 +403,7 @@ notes at the bottom are amended in place. Open work is tracked separately in
   alone**, where the 4060 is not what the run waits for. Dropping blank patches
   (#42) gains more on the same PRs, without the 6.3 GB. Over 1,002
   embed-cache512 models its vectors move as far as another draw order moves them,
-  in one direction; a plain rerun does not move torch's at all. File-name nDCG@20
+  in one direction; the same pixels give torch identical ones. File-name nDCG@20
   falls 0.0017, 95% CI [-0.0039, +0.0003]. The
   first run spends 25 to 29 s building. A new engine must not be checked on noise
   images: the tower sees them all as one picture.

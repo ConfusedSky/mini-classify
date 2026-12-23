@@ -44,9 +44,10 @@ CUDA stream, as it ships, the first on its own.
 
 `perf/drop-blank-patches` (#42) shortens the same forward and wins here once it
 is warm: 0.218 to 0.232 on the same PRs, sample and profile, in separate jobs
-(`r2-c1`, `r2-c2`, `r2-n1`, `r2-n2`), and it needs no extra packages. The engine
-is ahead over a short `--compile` run, 0.26 against 0.34 to 0.35 with the start
-included, because it has nothing to compile once the engine is built.
+(`r2-c1`, `r2-c2`, `r2-n1`, `r2-n2`) on another merge of them, where #38 alone
+ran as fast. It needs no extra packages. Start included, the engine is ahead only
+under `--compile`, 0.26 to 0.27 against 0.34 to 0.35, because it has nothing to
+compile once built. Without `--compile` #42 takes 0.24 to 0.25.
 
 Alone, the pose tiles hold the parent for 700 ms a model and hide most of the
 saving, and part of the rest becomes waiting for the render child. With the
@@ -85,12 +86,17 @@ against 3,690 in torch.
 | engine against torch, same pixels | 8,016 | 3.0e-04 | 1.8e-03 | 1.5e-02 |
 | 512 px tower, the same model rendered again | 8,016 | 7.4e-04 | 3.8e-03 | 1.7e-02 |
 | torch against torch, two runs, another draw order (`sample60`) | 480 | 3.1e-04 | 2.6e-03 | 4.7e-03 |
+| torch against torch, a rerun of one eager `sample60` run, the worst pair | 480 | 0 | 1.2e-03 | 2.3e-03 |
 | torch against torch, the same pixels twice | 984 | 0 | 0 | 0 |
 
 So the engine moves a view as far as drawing the models in another order does.
-But a rerun that draws in the same order repeats torch's vectors bit for bit,
-and an engine vector never equals a torch one. The engine repeats itself bit for
-bit too, and so does a fresh build of it on the same GPU and TensorRT version.
+The difference is that a rerun usually moves nothing and the engine moves every
+view. On the same pixels torch and the engine each repeat themselves bit for bit,
+and so does a fresh build of the engine on the same GPU and TensorRT version.
+Whole reruns do so mostly: of seven pairs, three torch and one engine pair were
+identical, and in the worst eager one 15 of 60 models moved, by up to 2.3e-03.
+Why is not established. One pair under `--compile` differed in every view, by
+4.1e-06 at most.
 Whether two GPUs or versions agree is not known. For scale: the recipe's own
 vectors sit 1.4e-02 from the cached 512 px ones they share a cache with.
 
