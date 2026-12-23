@@ -35,7 +35,8 @@ Seconds per model after the first 8 files:
 rows are what a run on them gets. The recipe compiles a second tower: its first
 compiled run took about 8 s longer to start than main's, which left `sample60`
 only 1.04x faster over the whole run, and the `lib120` run after it did not.
-Compiled and eager recipe vectors agree at cosine 0.9999 or better.
+Compiled and eager recipe vectors agree at mean cosine 0.9999, worst model
+0.9986, across runs that also drew in a different order.
 
 View preprocessing plus forward, per model, eager: 478 to 215 ms on `sample60`, 487
 to 232 on `lib120`. The resize moved to the GPU with it. Pose embedding is
