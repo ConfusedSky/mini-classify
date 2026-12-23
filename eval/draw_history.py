@@ -48,11 +48,10 @@ def draw(arm, data, out, change):
     sys.path.insert(0, os.getcwd())
     from src import loader
     from src.messages import RenderConfig
-    from src.renderer import Renderer
+    from src.renderer import Renderer, orbit_camera
     files = sorted(data.rglob("*.stl"))
     meshes = [loader.get(f) for f in files if f.stat().st_size < 40e6]
-    meshes.sort(key=lambda lm: np.linalg.norm(
-        lm.mesh.get_axis_aligned_bounding_box().get_extent()))
+    meshes.sort(key=lambda lm: np.linalg.norm(np.ptp(lm.tris, axis=(0, 1))))
     middle = len(meshes) // 2
     targets = meshes[middle - 2:middle + 3]
     fillers = meshes[-5:] if arm == "large" else meshes[:5]
@@ -62,7 +61,8 @@ def draw(arm, data, out, change):
     if change:
         CHANGES[change](r._renderer)
     if arm == "shifted":
-        r._renderer.render_to_image()
+        center, radius = r._show(fillers[0], len(meshes), pin=False)
+        r._shoot([(center, *orbit_camera(center, radius, 0.0, 0.0))])
     shots = []
     for i, lm in enumerate(m for pair in zip(fillers, targets) for m in pair):
         tiles = [t for row in r.pose_tiles(lm, i) for t in row]
