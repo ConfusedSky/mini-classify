@@ -314,12 +314,10 @@ def test_views_fits_every_vertex_of_a_large_mesh(rig):
     # a vertex that no 200k draw of this seed holds, so a seeded sample misses it
     sampled = np.random.default_rng(0).choice(len(verts), 200_000, replace=False)
     verts[np.setdiff1d(np.arange(len(verts)), sampled)[-1]] = (3.9, 3.9, 3.9)
-    mesh = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(verts),
-                                     o3d.utility.Vector3iVector([[0, 1, 2]]))
-    mesh.compute_vertex_normals()
+    big = LoadedMesh(file=Path("/nowhere/big.stl"), nbytes=100,
+                     tris=verts.reshape(-1, 3, 3).astype(np.float32))
     r, _ = rig()
-    r.views(LoadedMesh(file=Path("/nowhere/big.stl"), mesh=mesh, nbytes=100), 1,
-            (0.0, 0.0, 1.0))
+    r.views(big, 1, (0.0, 0.0, 1.0))
     got = [np.linalg.norm(e - c) for _, c, e, _ in r.scene._renderer.cams]
     angles = pose_mod.view_angles(8, [20.0, -20.0])
     assert np.allclose(got, fit_by_projection(verts, np.zeros(3), angles), rtol=1e-5)
