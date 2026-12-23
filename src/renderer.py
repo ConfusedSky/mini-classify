@@ -322,9 +322,10 @@ class Renderer:
         for center, eye, up, sun in cams:
             # Open3D's default far plane is not a function of this shot: it
             # reads the camera's previous position and the bounds of every mesh
-            # ever added, and the shadows are fitted to it. Ten orbit distances
-            # clears any mesh the camera frames; the + 1 keeps it past the near
-            # plane for a degenerate one.
+            # ever added, and a far enough one drops cast shadows. Ten orbit
+            # distances clears any mesh the camera frames; a hundred already
+            # loses some shadows. The + 1 keeps it past the near plane for a
+            # degenerate mesh.
             far = 10 * float(np.linalg.norm(eye - center)) + 1
             self._renderer.setup_camera(FOV_DEG, center, eye, up, far_clip=far)
             self._renderer.scene.scene.set_sun_light(sun, [1.0, 1.0, 1.0], SUN_INTENSITY)

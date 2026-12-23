@@ -159,6 +159,10 @@ EMBED_CACHE_VERSION = 2
 #       The tight framing here and EMBED_CACHE_VERSION 2 above are one
 #       2026-08-31 change described twice, not two: this is the recipe that
 #       draws the pixels, that is the derivation that reads them.
+#       Not bumped on 2026-12-22, when the fit went from the subsample to every
+#       vertex and the far plane became fixed: the vectors moved by about what
+#       main moves them on its own (docs/learnings/
+#       2026-12-22-one-upload-and-an-exact-fit.md).
 #
 # Elided at 1 for the same reason EMBED_CACHE_VERSION is: embed-cache2 and
 # embed-cache-test are not part of this rebuild, and an unconditional token
