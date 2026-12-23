@@ -16,8 +16,9 @@ answer the 512 checkpoint's text. A linear head fixes that:
 Text, probe banks and pose tiles stay on the 512 checkpoint.
 
 **It is 1.14x end to end on `lib120` (1 round) and 1.20x on `sample60`
-(2 rounds), search is level with production within noise, and its vectors can
-share a cache with the old ones.**
+(2 rounds), text search is level with production within noise, and its vectors
+can share a cache with the old ones. `/similar` in a mixed cache keeps a small
+bias, measured below.**
 
 ## Speed
 
@@ -61,7 +62,7 @@ new, that is a bias a search can feel. New vectors sat close to
 every other model, so they crowded `/similar`, and matched no phrase strongly,
 so they thinned out at the top of text queries.
 
-Two changes remove it, and neither touches the formula. `b` is shifted along
+Two changes remove most of it, and neither touches the formula. `b` is shifted along
 the mean until **held-out** vectors are as alike as the target's (a head hardly
 shrinks on its own training models, so they do not show how far). And the
 ridge is the strongest within 0.001 of the best cosine. Half old, half new:
@@ -78,8 +79,32 @@ ridge is the strongest within 0.001 of the best cosine. Half old, half new:
 The ridge rule was relaxed after seeing the library's mixing numbers, so those
 are not an independent check. Thingiverse is.
 
-k-means over the mixed index (k = 10) does not sort old from new: chi-squared
-8.2 on the library and 9.8 on Thingiverse, where chance gives 10.
+### What is left, in a full index
+
+The split above ranks the re-embedded models only against each other, which is
+too coarse to see a small bias. `view_head_quality.crowding` puts a few new
+models among many old ones, as a growing cache does, and counts the `/similar`
+top-10 places the new ones hold, as a ratio to the control's (95% CI over the
+new models):
+
+| new models | asked from old models | asked from new models |
+|---|---|---|
+| library, 501 of 3,071 | 0.997 [0.965, 1.029] | 1.115 [1.061, 1.172] |
+| Thingiverse, 150 of 2,977 | 0.870 [0.807, 0.936] | 1.000 [0.836, 1.192] |
+
+So on the library an old model's neighbours are fair, and a new model finds
+other new ones 11% too often. On Thingiverse the shift, which was set on the
+library, goes slightly too far (mean length 0.8249 for a target of 0.8291), and
+new models are 13% too rare. One head cannot be exact for both collections. The
+first head was off by 26% and 40% on the library, and 14% on Thingiverse the
+other way (the round 1 review's figures). Text search shows no such bias there:
+new models hold 1.05 [0.90, 1.21] of the control's top-10 places.
+
+`cluster_models.py` sees no split by age: k-means (k = 10) over the half-and-half
+index gives chi-squared 8.2 on the library and 9.8 on Thingiverse, where chance
+gives 10. The clusters themselves move: agreement with the all-old clustering is
+0.82 against the control's 0.86 on the library, and 0.69 against 0.97 on the 150
+Thingiverse models.
 
 ## Search
 
@@ -110,7 +135,7 @@ swaps a tenth (at 0.10) to a sixth (at 0.15) of them at the edge.
   library sample, against 8% for a fresh render on the old tower, and turns
   the model 135 degrees or more for 11%, against 3%. The changes sit where the old
   tower was unsure: 61% of the quarter with the smallest lead, 3% of the
-  quarter with the largest. There are no labels, so which pick is better is
+  quarter with the largest. On Thingiverse it is 36% against 15%. There are no labels, so which pick is better is
   unknown (`OPEN_QUESTIONS.md`).
 * **Part probe.** `eval/part_probe.py`'s complete-or-part margin changes side
   for 23 of 1,002 models, against 3.
@@ -123,7 +148,8 @@ swaps a tenth (at 0.10) to a sixth (at 0.15) of them at the edge.
 ## When to refit
 
 Whenever the view pixels change: `RECIPE_VERSION`, `EMBED_CACHE_VERSION`,
-`--render-size`, or the resize in `VisionTower.pooled`. The head learned the
+`--render-size` (a recipe refuses any size but its own), or the resize in
+`VisionTower.pooled`. The head learned the
 difference between two towers on one kind of picture. An earlier head fitted on
 the cached jpgs learned the jpg artefacts with it. The procedure is
 `eval/fit_view_head.py`, and a refit is a new recipe name, never new weights

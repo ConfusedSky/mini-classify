@@ -388,10 +388,12 @@ notes at the bottom are amended in place. Open work is tracked separately in
   Views 478 to 215 ms per model; **1.14x end to end on `lib120`, 1.20x on
   `sample60`** (internal NVMe, `balanced`, arbiter off). Against embed-cache512
   search is level within noise (pilot nDCG@20 0.872 against 0.881, a fresh
-  render 0.879), and old and new vectors share a cache without bias. **The best
-  held-out cosine gave a biased head**: a regression's vectors are too alike
-  and crowd `/similar`, until the offset is shifted to match the target's mean
-  length on held-out models. The front view changes for 30%.
+  render 0.879), and old and new vectors can share a cache: text search shows no
+  bias, `/similar` finds new models from new ones 11% too often there and 13%
+  too rarely from old ones on embed-cache-test. **The best held-out cosine gave
+  a worse head for mixing**: a regression's vectors are too alike and crowd
+  `/similar`, until the offset is shifted to match the target's mean length on
+  held-out models. The front view changes for 30%.
 
 ## Evergreen notes
 
