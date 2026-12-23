@@ -136,7 +136,8 @@ class EmbedTilesRequest:           # Poser → Embedder
 class TileEmbeds:                  # Embedder → Poser (back-edge; parent-only,
     file: Path                     # never pickled)
     index: int
-    embeds: torch.Tensor           # on device; the Poser pulls it off the GPU
+    embeds: torch.Tensor           # on the host, filled once its Launched
+                                   # has been waited on
 
 
 # --- Into Done — D5 ---------------------------------------------------------
@@ -157,8 +158,7 @@ class Embedded:                    # Embedder → Done: fresh embeddings to scor
     file: Path                     # (parent-only, never pickled)
     index: int
     pose: Pose
-    embeds: torch.Tensor           # stays on device: Done's scoring matmul
-                                   # against the text embeddings runs on the GPU
+    embeds: torch.Tensor           # on the host, as TileEmbeds'
 
 
 @dataclass(frozen=True)

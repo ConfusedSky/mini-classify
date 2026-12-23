@@ -382,6 +382,15 @@ notes at the bottom are amended in place. Open work is tracked separately in
   cutoff; Jev's ambiguity answer needs 0.60–0.75, not 0.5. Confidence sd per
   model is 0.022, and 19 of 219 answers change over ten runs.
 
+- [Keeping both sides fed](docs/learnings/2026-12-22-keeping-both-sides-fed.md)
+  — scratch caches, 60 local STLs on NVMe, arbiter off. **1.37x cold
+  indexing from scheduling alone (1.39 to 1.02 s/model)**: a drain that waits
+  once and goes back to admission, `WINDOW` 6, and two SigLIP forwards in flight
+  (1.13x of it). Poses and top-3 labels unchanged. What a dead child and a
+  Ctrl-C do with forwards running, the memory six pinned meshes cost, and why a
+  child killed mid-message used to hang the parent. `--instrument` gained
+  `gpu-wait`, and `pose-embed` no longer includes the forward.
+
 ## Evergreen notes
 
 - [Queries and filters](docs/learnings/queries-and-filters.md) — open-set

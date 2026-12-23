@@ -220,7 +220,8 @@ never pool `hard` into an accuracy.
   `UP_TILE_AZIMUTHS = 2`) on a 1.1B-param tower, the same one used for
   fine-grained category probes. Until 2026-10-22 the instrument reported only
   the async launch (~130 ms) for this stage, so `--instrument` tables between
-  the actor refactor and that date understate it ~5×. ~~1176 ms/model, 29.3% of
+  the actor refactor and that date understate it ~5×; since 2026-12-22 the
+  forward is in `gpu-wait`, shared with the views'. ~~1176 ms/model, 29.3% of
   wall~~ was the 2026-08-13 figure at 24 tiles on `patch14-384`. See LEARNINGS,
   "What posing costs, re-measured".
 

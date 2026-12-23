@@ -228,23 +228,42 @@ class FakePoser:
         return self.abandoned
 
 
+class FakeLaunched:
+    def __init__(self, embedder, message):
+        self.embedder, self.message = embedder, message
+
+    def ready(self):
+        return self.embedder.ready
+
+    def wait(self):
+        self.embedder.log.append(("land", self.message.index))
+        if self.message.index in self.embedder.fail_wait:
+            raise RuntimeError("CUDA error: device-side assert")
+
+
 class FakeEmbedder:
+    """`ready` is every forward's. `slow_gpu` below holds it False until the
+    parent finds nothing to do but sleep, so a forward that lands sooner landed
+    because the driver chose to wait for it."""
+
     def __init__(self, log, fail_tiles=(), fail_views=()):
         self.log = log
         self.fail_tiles = set(fail_tiles)
         self.fail_views = set(fail_views)
+        self.fail_wait = set()
+        self.ready = True
 
     def embed_tiles(self, m):
         self.log.append(("embed_tiles", m.index))
         if m.index in self.fail_tiles:
             raise RuntimeError("CUDA out of memory")
-        return TileEmbeds(file=m.file, index=m.index, embeds=object())
+        return FakeLaunched(self, TileEmbeds(m.file, m.index, object()))
 
     def embed_views(self, m):
         self.log.append(("embed_views", m.index))
         if m.index in self.fail_views:
             raise RuntimeError("CUDA out of memory")
-        return Embedded(file=m.file, index=m.index, pose=m.pose, embeds=object())
+        return FakeLaunched(self, Embedded(m.file, m.index, m.pose, object()))
 
 
 class FakeArbiter:
@@ -323,10 +342,9 @@ def test_pose_tiles_walks_poser_embedder_poser(monkeypatch):
     assert isinstance(rig.tasks.sent[-2], EmbedRenderTask)
 
 
-def test_pose_embed_times_the_poser_pull(monkeypatch):
-    """embed_tiles returns at the async launch; the forward's wait lands at
-    on_tile_embeds' `.cpu()`, so that call must run inside `pose-embed` or the
-    stage reports the launch alone."""
+def test_the_wait_for_a_forward_is_timed_as_its_own_stage(monkeypatch):
+    """The launch returns before the GPU has run, so the wait needs a stage or
+    the forward is time no row of the `--instrument` table accounts for."""
     open_stages = []
 
     @contextmanager
@@ -344,11 +362,10 @@ def test_pose_embed_times_the_poser_pull(monkeypatch):
                       Rendered(f(0), 0)],
               answers={0: Resolved(f(0), 0, pose_changed=True)})
     seen = []
-    pull = rig.poser.on_tile_embeds
-    monkeypatch.setattr(rig.poser, "on_tile_embeds",
-                        lambda m: seen.append(list(open_stages)) or pull(m))
+    monkeypatch.setattr(FakeLaunched, "wait",
+                        lambda self: seen.append(list(open_stages)))
     rig.run()
-    assert seen == [["pose-embed"]]
+    assert seen == [["gpu-wait"]]
 
 
 def test_resolved_reroutes_with_pose_changed_verbatim(monkeypatch):
@@ -582,16 +599,17 @@ def test_the_walk_never_sleeps_while_it_could_admit_another_file(monkeypatch):
     blocking recv has to find either a full window (the admission gate, where
     waiting is the pressure) or an exhausted walker (quiescence). A blocking
     post-admit drain lands with room in the window and files left, and this
-    fails — which flipping that one argument to True is enough to produce."""
+    fails — which flipping that one argument to True is enough to produce, and
+    so is a blocking drain that sleeps again after a retirement opened a slot."""
     pending = []
 
     def on_empty():
         if pending:                     # the "child", one answer per sleep
             rig.results.script.append(Rendered(*pending.pop(0)))
 
-    rig = Rig(monkeypatch, files=3, window=3,
+    rig = Rig(monkeypatch, files=6, window=3,
               routes={i: EmbedRenderTask(f(i), i, POSE, needs_embed=False)
-                      for i in range(3)},
+                      for i in range(6)},
               on_empty=on_empty)
     original_send = rig.tasks.send
 
@@ -603,7 +621,7 @@ def test_the_walk_never_sleeps_while_it_could_admit_another_file(monkeypatch):
     rig.tasks.send = send
     rig.run()
     assert rig.results.blocking_at, "the run never blocked at all — rig broken"
-    assert all(in_flight >= 3 or admitted == 3
+    assert all(in_flight >= 3 or admitted == 6
                for in_flight, admitted in rig.results.blocking_at), \
         f"blocked with the window open and files left: {rig.results.blocking_at}"
 
@@ -660,6 +678,112 @@ def test_every_admitted_index_retires_exactly_once(monkeypatch):
     rig.run()
     a = rig.done.admission
     assert (a.admitted, a.retired) == (4, 4) and a.in_flight() == 0
+
+
+# --- forwards in flight ------------------------------------------------------
+
+def views(i):
+    return EmbedViews(f(i), i, POSE, [np.zeros((2, 2, 3))])
+
+
+def tiles(i):
+    return PoseTiles(f(i), i, np.zeros(6), [[np.zeros((2, 2, 3))]])
+
+
+def wants_views(n):
+    return {i: EmbedRenderTask(f(i), i, POSE, needs_embed=True) for i in range(n)}
+
+
+def slow_gpu(rig):
+    rig.embedder.ready = False
+    rig.results.on_empty = lambda: setattr(rig.embedder, "ready", True)
+
+
+def test_ahead_forwards_launch_before_the_oldest_lands(monkeypatch):
+    """The overlap itself, and its bound: a second forward is queued behind the
+    first, and a third is not launched until the first has landed."""
+    rig = Rig(monkeypatch, files=3, window=3, routes=wants_views(3),
+              script=[views(0), views(1), views(2)])
+    slow_gpu(rig)
+    rig.run()
+    assert driver.AHEAD == 2
+    assert [e for e in rig.log if e[0] in ("embed_views", "land")] == [
+        ("embed_views", 0), ("embed_views", 1), ("land", 0),
+        ("embed_views", 2), ("land", 1), ("land", 2)]
+    assert rig.done.retired_ids == {0, 1, 2}
+
+
+def test_a_forward_that_fails_on_the_gpu_retires_its_own_file(monkeypatch):
+    """A CUDA error surfaces at the wait, long after the match arm that
+    launched it, so the wait needs the same Failure-and-drop guard."""
+    rig = Rig(monkeypatch, files=2, routes=wants_views(2),
+              script=[views(0), views(1)])
+    rig.embedder.fail_wait = {0}
+    rig.run()
+    assert "device-side assert" in rig.done.rows[0].error
+    assert rig.poser.dropped == [0]
+    assert isinstance(rig.done.rows[1], Embedded)
+
+
+def test_a_dead_child_does_not_fail_files_whose_pixels_arrived(monkeypatch):
+    """File 0's and 1's forwards are running and 2's views are still in the
+    pipe when the child is found dead. Only 3, which it never answered, is a
+    failure."""
+    rig = Rig(monkeypatch, files=4, window=4, exitcode=-9, routes=wants_views(4),
+              script=[views(0), views(1), views(2)])
+    slow_gpu(rig)
+    rig.run()
+    assert {i: type(r) for i, r in rig.done.rows.items()} == \
+        {0: Embedded, 1: Embedded, 2: Embedded, 3: Failure}
+
+
+def test_a_dead_child_still_lets_launched_tiles_record_their_pose(monkeypatch):
+    """The pose is worth keeping: it lands in the store, and the file fails
+    only on the views nobody is left to render."""
+    rig = Rig(monkeypatch, files=1, exitcode=-9,
+              routes={(0, True): EmbedRenderTask(f(0), 0, POSE, needs_embed=True)},
+              script=[tiles(0)],
+              answers={0: Resolved(f(0), 0, pose_changed=True)})
+    slow_gpu(rig)
+    rig.run()
+    log = [e[0] for e in rig.log]
+    assert log.index("on_tile_embeds") < log.index("done.on")
+    assert isinstance(rig.done.rows[0], Failure)
+    assert rig.done.admission.in_flight() == 0
+
+
+def test_a_result_sent_just_before_the_child_died_is_read(monkeypatch):
+    """The child sends and dies while the parent is between its last look at
+    the pipe and its look at the exitcode."""
+    rig = Rig(monkeypatch, files=1, routes=wants_views(1))
+
+    def poll():
+        if rig.results.empties == 1 and rig.child.exitcode is None:
+            rig.results.script.append(views(0))
+            rig.child.exitcode = -9
+        return []
+
+    rig.poser.poll = poll
+    rig.run()
+    assert isinstance(rig.done.rows[0], Embedded)
+
+
+def test_a_slow_forward_is_not_child_silence(monkeypatch):
+    """A child that has answered for every file owes nothing, however long the
+    4060 takes over the last one."""
+    clock = {"t": 0.0}
+    monkeypatch.setattr(driver, "now", lambda: clock["t"])
+
+    def on_empty():
+        clock["t"] += driver.STALL_S
+        rig.embedder.ready = clock["t"] > 3 * driver.STALL_S
+
+    rig = Rig(monkeypatch, files=1, routes=wants_views(1), script=[views(0)],
+              on_empty=on_empty)
+    rig.embedder.ready = False
+    rig.run()
+    assert ("child.kill",) not in rig.log
+    assert isinstance(rig.done.rows[0], Embedded)
 
 
 # --- quiescence --------------------------------------------------------------
@@ -958,6 +1082,22 @@ def test_a_ctrl_c_that_kills_the_child_writes_no_failure_rows(monkeypatch):
     assert not any(isinstance(r, Failure) for r in rig.done.rows.values()), \
         "an interrupted file was recorded as a render failure"
     assert ("child.kill",) not in rig.log        # it died of the signal, not a wedge
+
+
+def test_ctrl_c_drops_the_forwards_in_flight(monkeypatch):
+    """Neither landed nor failed: landing tiles could buy an arbiter answer
+    after the arbiter's shutdown, and an error row would outlive the run."""
+    rig = Rig(monkeypatch, files=2, window=2,
+              routes={0: EmbedRenderTask(f(0), 0, POSE, needs_embed=True),
+                      1: PoseRenderTask(f(1), 1)},
+              script=[tiles(1)])
+    rig.embedder.ready = False
+    abort_on_second_poll(rig)
+    rig.run()
+    assert ("embed_tiles", 1) in rig.log
+    assert ("land", 1) not in rig.log
+    assert rig.done.rows == {}
+    assert rig.done.flushes >= 2
 
 
 def test_abort_runs_the_fixed_order_with_a_flush_on_both_sides(monkeypatch,

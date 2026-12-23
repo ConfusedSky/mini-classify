@@ -1,12 +1,11 @@
-"""The Embedder — synchronous, and the only module that owns torch models
+"""The Embedder — the only module that owns torch models
 (docs/actor-refactor/interfaces.md §Embedder, actors_proposal.md §Embedder).
 
-Both public methods block for the forward pass — in v1 that *is* the
-pipeline's pacing, and torch releases the GIL so the render child renders
-on. The uniform return contract (data_structures.md D5): the Embedder
-returns what it computes — a normalised `torch.Tensor` on device — and
-conversion is the consumer's business (the Poser does the one
-`.float().cpu().numpy()`; Done keeps the tensor for its scoring matmul).
+Both message-shaped methods return at the launch, a `Launched` the driver
+waits on, so the parent preprocesses and scores while the 4060 runs. The
+uniform return contract (data_structures.md D5): normalised float32
+`torch.Tensor`s on the host, `text_embeds` included, and nothing downstream
+of the Embedder touches the GPU.
 
 `text_embeds` is read-only after `__init__` (interfaces.md); `up_T`/`down_T`
 are handed to the Poser at wiring, `front_T`/`back_T` to Done for
@@ -27,6 +26,7 @@ server and the eval harnesses that used to call `from_pretrained` themselves
 from __future__ import annotations
 
 import threading
+from functools import partial
 from typing import Sequence
 
 import numpy as np
@@ -226,13 +226,36 @@ def embed_texts(model, processor, categories, device):
     return torch.stack(embeds)  # (n_categories, dim)
 
 
+class Launched:
+    """A forward the GPU has queued, and the message that carries its result.
+
+    `message.embeds` is a host tensor whose copy is queued behind the forward,
+    so it holds garbage until `wait`. Queued here rather than by the consumer:
+    a copy asked for later would sit behind whatever launched in between."""
+
+    def __init__(self, embeds: torch.Tensor, message):
+        self._event = None
+        embeds = embeds.float()
+        if embeds.is_cuda:
+            embeds = embeds.to("cpu", non_blocking=True)     # into pinned memory
+            self._event = torch.cuda.Event()
+            self._event.record()
+        self.message = message(embeds)
+
+    def ready(self) -> bool:
+        return self._event is None or self._event.query()
+
+    def wait(self) -> None:
+        if self._event is not None:
+            self._event.synchronize()
+
+
 class Embedder:
     """Owns SigLIP, the category text embeddings, and the prompt banks.
 
     Attributes (all computed once in __init__, read-only thereafter):
-        text_embeds: (n_categories, dim) tensor on device, in the model's
-            dtype (fp16 on cuda, fp32 on cpu) — Done's scoring matmul runs
-            against it.
+        text_embeds: (n_categories, dim) float32 tensor on the host — Done's
+            scoring matmul runs against it.
         up_T, down_T: numpy float32 banks for the Poser's upright ensemble.
         front_T, back_T: numpy float32 banks for Done's front_view resolution.
     """
@@ -254,7 +277,7 @@ class Embedder:
         self.embed_batch = embed_batch
 
         with stage("text-embed"):   # the startup stage, exclusive of the model
-            self._text_embeds = self._embed_texts(categories)
+            self._text_embeds = self._embed_texts(categories).float().cpu()
             # numpy prompt banks: row-normalised text features pulled off the
             # GPU once, at startup.
             self.up_T = self._embed_raw(pose.UPRIGHT_PROMPTS).float().cpu().numpy()
@@ -264,30 +287,26 @@ class Embedder:
 
     @property
     def text_embeds(self) -> torch.Tensor:
-        """(n_categories, dim), on device — read-only after __init__."""
+        """(n_categories, dim), on the host — read-only after __init__."""
         return self._text_embeds
 
     # --- the two message-shaped entry points --------------------------------
 
-    def embed_tiles(self, m: EmbedTilesRequest) -> TileEmbeds:
-        """Embed the stacked up-candidate tiles, order-preserving.
+    def embed_tiles(self, m: EmbedTilesRequest) -> Launched:
+        """Embed the stacked up-candidate tiles, order-preserving, into a
+        `TileEmbeds`.
 
         Whole stack in one forward — the tile path ignores `--embed-batch`,
-        which is the view path's knob. The tensor stays on device; the Poser
-        pulls it off the GPU.
+        which is the view path's knob.
         """
-        return TileEmbeds(file=m.file, index=m.index,
-                          embeds=self.embed_images(list(m.tiles)))
+        return Launched(self.embed_images(list(m.tiles)),
+                        partial(TileEmbeds, m.file, m.index))
 
-    def embed_views(self, m: EmbedViews) -> Embedded:
-        """Embed the classification views; the pose rides through untouched.
-
-        The tensor stays on device for Done's scoring matmul; Done's
-        `.float().cpu().numpy()` of it is the `.npy` cache write, which is
-        why the cache is fp32 whatever dtype the model ran in.
-        """
-        return Embedded(file=m.file, index=m.index, pose=m.pose,
-                        embeds=self.embed_images(m.views, batch=self.embed_batch))
+    def embed_views(self, m: EmbedViews) -> Launched:
+        """Embed the classification views into an `Embedded`; the pose rides
+        through untouched. Its tensor is what Done writes as the `.npy`."""
+        return Launched(self.embed_images(m.views, batch=self.embed_batch),
+                        partial(Embedded, m.file, m.index, m.pose))
 
     # --- the forwards: the text pair bound to this model, and the image pass
     #     the evals call directly ------------------------------------------
@@ -318,7 +337,12 @@ class Embedder:
         out = []
         for i in range(0, len(images), batch):
             inputs = self.processor(images=images[i:i + batch],
-                                    return_tensors="pt").to(self.device)
+                                    return_tensors="pt")
+            if self.device.startswith("cuda"):
+                # a copy from pageable memory waits for the forward in progress
+                inputs = {k: v.pin_memory() for k, v in inputs.items()}
+            inputs = {k: v.to(self.device, non_blocking=True)
+                      for k, v in inputs.items()}
             out.append(as_tensor(self.model.get_image_features(**inputs)))
         feat = out[0] if len(out) == 1 else torch.cat(out)
         return torch.nn.functional.normalize(feat, dim=-1)
