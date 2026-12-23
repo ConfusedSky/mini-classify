@@ -383,7 +383,7 @@ notes at the bottom are amended in place. Open work is tracked separately in
   model is 0.022, and 19 of 219 answers change over ten runs.
 
 - [Preprocessing by lookup table](docs/learnings/2026-12-22-preprocessing-by-lookup-table.md)
-  — scratch caches, arbiter off, local NVMe. At native size the SigLIP
+  — scratch caches, arbiter off, local NVMe, `performance`. At native size the SigLIP
   processor is a function of one byte, so `embedder.Preprocessor` looks it up
   on the 4060: **1.07× end to end** on `sample60`, 1.06× on `lib120`, and every
   vector byte-identical, `--compile` included. Two traps for the next A/B:

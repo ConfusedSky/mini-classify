@@ -480,7 +480,8 @@ the processor is a function of one byte, so its own output becomes a 256-entry
 table: `upload` sends uint8 to the device, `look_up` returns the same
 `pixel_values` the processor would, bit for bit. Every other size or dtype,
 and any processor that fails the table's self-check, takes the processor's
-path. A forward with its own device-side resize can take `upload` alone.
+path. `upload` answers None there, so a forward with its own device-side
+resize can use it only on native-size images.
 
 ### Done — the only writer, and the owner of retirement
 

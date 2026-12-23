@@ -37,7 +37,7 @@ convolution takes another kernel, and the embeddings change.
 
 | check | byte-identical |
 |---|---|
-| eager, main's checkout against this one, 40 tile and 40 view calls | 80 of 80 calls |
+| eager, main's checkout against this one, 40 tile calls (10 distinct sets) and 40 view calls | 80 of 80 calls |
 | `--compile`, one process, table against processor, 10 tile and 80 view calls | 90 of 90 calls |
 | the pipeline itself, `lib120`, stored vectors and pose entries | 110 of 110 files |
 

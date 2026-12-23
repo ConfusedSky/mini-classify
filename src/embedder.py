@@ -234,8 +234,8 @@ class Preprocessor:
     256-entry table. Images it covers cross as uint8 and are looked up on the
     device; anything else goes through the processor as before.
 
-    `upload` and `look_up` are separate so that a caller with its own device
-    work to do can reuse either half."""
+    `upload` and `look_up` are separate so that a forward which shrinks
+    native-size images on the device can take the bytes without the lookup."""
 
     def __init__(self, processor, device: str):
         self.processor, self.device = processor, device
@@ -244,7 +244,9 @@ class Preprocessor:
     def _derive_table(self):
         """`((h, w, 3), table)`, or `(None, None)` for a processor that is not
         one function of one byte: per-channel means, a crop, extra outputs."""
-        size = getattr(getattr(self.processor, "image_processor", None), "size", {})
+        # NaFlex processors have a `size`, and it is None.
+        size = getattr(getattr(self.processor, "image_processor", None),
+                       "size", None) or {}
         h, w = size.get("height"), size.get("width")
         if not (h and w):
             return None, None
@@ -290,7 +292,7 @@ class Preprocessor:
 
 
 class Embedder:
-    """Owns SigLIP,the category text embeddings, and the prompt banks.
+    """Owns SigLIP, the category text embeddings, and the prompt banks.
 
     Attributes (all computed once in __init__, read-only thereafter):
         text_embeds: (n_categories, dim) tensor on device, in the model's

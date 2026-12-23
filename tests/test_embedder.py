@@ -377,9 +377,12 @@ def test_images_the_table_does_not_cover_go_through_the_processor():
     proc = FakeImageProcessor()
     pre = Preprocessor(proc, "cpu")
     good = _native(2)
+    want = proc(good)["pixel_values"]
     proc.calls = 0
-    pre(good)
+    got = pre(good)["pixel_values"]
     assert proc.calls == 0                               # the table's own path
+    assert torch.equal(got, want)
+    assert got.dtype == want.dtype and got.stride() == want.stride()
     for bad in (_native(2, px=8),                        # needs the resize
                 [im.astype(np.float32) for im in good],  # not a byte
                 [im[..., :1] for im in good]):           # not RGB
@@ -394,11 +397,13 @@ def test_images_the_table_does_not_cover_go_through_the_processor():
 @pytest.mark.parametrize("proc", [
     # per-channel means, as CLIP's processor has
     FakeImageProcessor(lambda chw: chw - torch.tensor([1., 2., 3.])[:, None, None]),
-    FakeImageProcessor(lambda chw: chw.roll(1, dims=-1)),
+    # by row: an unshuffled probe repeats down the columns and misses this
+    FakeImageProcessor(lambda chw: chw.roll(1, dims=-2)),
     FakeImageProcessor(lambda chw: chw[..., 1:, 1:]),
     FakeImageProcessor(extra=["pixel_attention_mask"]),
     FakeProcessor(),                                     # states no size
-], ids=["channel", "neighbour", "crop", "extra-output", "no-size"])
+    types.SimpleNamespace(image_processor=types.SimpleNamespace(size=None)),
+], ids=["channel", "neighbour", "crop", "extra-output", "no-size", "naflex"])
 def test_a_processor_that_is_not_one_function_of_a_byte_gets_no_table(proc):
     pre = Preprocessor(proc, "cpu")
     assert pre.table is None and pre.upload(_native(1)) is None
@@ -639,8 +644,10 @@ def test_gpu_the_table_moves_no_embedding(compiled):
     on both of the regimes a cache can be keyed under."""
     emb = Embedder(["dragon"], compile_image_forward=compiled)
     images = _native(8, seed=6, px=emb.preprocess.shape[0])
-    assert emb.preprocess.upload(images) is not None
+    calls, processor = [], emb.processor
+    emb.preprocess.processor = lambda **kw: calls.append(1) or processor(**kw)
     looked_up = emb.embed_images(images)
+    assert not calls
     emb.preprocess.table = None                          # the processor's path
-    assert emb.preprocess.upload(images) is None
     assert torch.equal(emb.embed_images(images), looked_up)
+    assert len(calls) == 1
