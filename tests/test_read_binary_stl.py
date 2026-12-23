@@ -28,7 +28,7 @@ def ascii_stl(path, n_facets=3, pad=b""):
 
 def test_a_well_formed_binary_stl_reads(tmp_path):
     m = read_binary_stl(binary(tmp_path / "a.stl", 4))
-    assert m is not None and len(m.triangles) == 4
+    assert m is not None and len(m) == 4
 
 
 def test_an_ascii_stl_is_left_to_open3d(tmp_path):
@@ -54,7 +54,7 @@ def test_a_header_count_that_disagrees_loses_to_the_file(tmp_path, capsys):
     f = binary(tmp_path / "magics.stl", 70, header=b"COLOR=\x7f\x7f\x7f MATERIAL=",
                count=62)
     m = read_binary_stl(f)
-    assert m is not None and len(m.triangles) == 70
+    assert m is not None and len(m) == 70
     out = capsys.readouterr().out
     assert "header claims 62" in out and "file holds 70" in out
 
@@ -95,7 +95,7 @@ def test_a_large_but_real_mesh_is_not_caught_by_the_bound(tmp_path):
     f = tmp_path / "big.stl"
     f.write_bytes(b"\0" * 80 + struct.pack("<I", 99) + big * 8)
     m = read_binary_stl(f)
-    assert m is not None and len(m.triangles) == 8
+    assert m is not None and len(m) == 8
 
 
 def test_a_boundary_truncation_is_read_short_and_says_so(tmp_path, capsys):
@@ -104,5 +104,5 @@ def test_a_boundary_truncation_is_read_short_and_says_so(tmp_path, capsys):
     f = binary(tmp_path / "cut.stl", 10)
     f.write_bytes(f.read_bytes()[:84 + 50 * 7])
     m = read_binary_stl(f)
-    assert m is not None and len(m.triangles) == 7
+    assert m is not None and len(m) == 7
     assert "header claims 10" in capsys.readouterr().out

@@ -3,10 +3,8 @@ half of the child's Loader/Renderer seam (docs/actor-refactor/
 data_structures.md §Inside the child, interfaces.md §Render child).
 
 `get()` raises on malformed input; the child loop (`src/render_child.py`) is
-the boundary that converts exceptions to `Failure`. Extracted from
-`classify_stls.py` (`read_binary_stl`, `load_mesh`) so the child never
-imports the CLI module — child side imports open3d/PIL/numpy only, never
-torch (interfaces.md import-rule row 1).
+the boundary that converts exceptions to `Failure`. The child side imports
+open3d/PIL/numpy only, never torch (interfaces.md import-rule row 1).
 
 `read_binary_stl`: the file outvotes a lying header (commit bd6be81, for
 Materialise Magics files). The remaining guards — ASCII detection, the
@@ -23,8 +21,11 @@ import open3d as o3d
 @dataclass
 class LoadedMesh:
     file: Path
-    mesh: o3d.geometry.TriangleMesh
+    tris: np.ndarray               # (n, 3, 3) float32: three corners a triangle
     nbytes: int                    # feeds ResidentMesh accounting
+    normals: np.ndarray | None = None
+                                   # the same shape, one a corner; None when
+                                   # every corner takes its own triangle's
 
 
 # Binary STL: an 80-byte header, a uint32 triangle count, then this fixed
@@ -33,7 +34,7 @@ STL_RECORD = np.dtype([("normal", "<f4", 3), ("v", "<f4", (3, 3)), ("attr", "<u2
 
 
 def read_binary_stl(path):
-    """A binary STL read straight into arrays, or None if it is not one.
+    """A binary STL's triangles, (n, 3, 3) float32, or None if it is not one.
 
     read_triangle_mesh dominates everything before the first pixel: ~3.9 s on an
     800k-triangle collection mesh against ~120 ms here, where the upload it
@@ -96,39 +97,29 @@ def read_binary_stl(path):
         print(f"  {path.name}: header claims "
               f"{int(np.frombuffer(head[80:84], '<u4')[0]):,} triangles, file holds "
               f"{n:,} — trusting the file")
-    return o3d.geometry.TriangleMesh(
-        o3d.utility.Vector3dVector(rec["v"].reshape(-1, 3).astype(np.float64)),
-        o3d.utility.Vector3iVector(np.arange(3 * n, dtype=np.int32).reshape(-1, 3)))
+    return rec["v"].copy()                  # out of the 50-byte records
 
 
-def load_mesh(mesh_path):
-    """The raw mesh, normals computed. Raises on malformed input (`ValueError`
-    for the no-triangles case; whatever the parser raises otherwise)."""
-    mesh_path = Path(mesh_path)
-    mesh = None
-    if mesh_path.suffix.lower() == ".stl":
-        mesh = read_binary_stl(mesh_path)
-    if mesh is None:
-        mesh = o3d.io.read_triangle_mesh(str(mesh_path))
-    if not mesh.has_triangles():
-        raise ValueError("no triangles")
+def from_open3d(mesh, file=Path("<mesh>")) -> LoadedMesh:
+    """An Open3D mesh as the arrays the rest of the child reads. Its triangles
+    may share vertices, whose normals are then smooth, so those come along."""
     mesh.compute_vertex_normals()
-    return mesh
-
-
-def mesh_nbytes(mesh):
-    """Host-side bytes of Open3D's representation: float64 points, vertex AND
-    triangle normals (compute_vertex_normals populates both — A-R1-1: leaving
-    triangle_normals out undercounted residency ~13%), int32 triangles."""
-    return int(np.asarray(mesh.vertices).nbytes
-               + np.asarray(mesh.vertex_normals).nbytes
-               + np.asarray(mesh.triangle_normals).nbytes
-               + np.asarray(mesh.triangles).nbytes)
+    corners = np.asarray(mesh.triangles)
+    tris = np.asarray(mesh.vertices).astype(np.float32)[corners]
+    normals = np.asarray(mesh.vertex_normals).astype(np.float32)[corners]
+    return LoadedMesh(file=Path(file), tris=tris, normals=normals,
+                      nbytes=tris.nbytes + normals.nbytes)
 
 
 def get(file) -> LoadedMesh:
     """Load one mesh for the render child. Raises on malformed input — the
     child loop converts to `Failure(file, index, str(e))`."""
     file = Path(file)
-    mesh = load_mesh(file)
-    return LoadedMesh(file=file, mesh=mesh, nbytes=mesh_nbytes(mesh))
+    if file.suffix.lower() == ".stl":
+        tris = read_binary_stl(file)
+        if tris is not None:
+            return LoadedMesh(file=file, tris=tris, nbytes=tris.nbytes)
+    mesh = o3d.io.read_triangle_mesh(str(file))
+    if not mesh.has_triangles():
+        raise ValueError("no triangles")
+    return from_open3d(mesh, file)

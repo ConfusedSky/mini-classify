@@ -44,6 +44,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src import query                                        # noqa: E402
 from src.cachedir import add_cache_args, apply_run_params    # noqa: E402
 from src.collection import Collection                        # noqa: E402
+from src.identity import split_model                         # noqa: E402
 
 OUT = Path(__file__).resolve().parent / "out"
 BASE = "fp32"
@@ -77,6 +78,7 @@ def load(model_name: str, dtype: str):
         # SiglipTextModel; the full model's get_text_features is just
         # self.text_model(...), which `as_tensor` unwraps either way.
         from transformers import AutoProcessor, SiglipTextModel
+        model_name, _ = split_model(model_name)      # a view recipe has no text tower
         processor = AutoProcessor.from_pretrained(model_name, local_files_only=True)
         tower = SiglipTextModel.from_pretrained(model_name, dtype=torch.float32,
                                                 local_files_only=True).eval()

@@ -3,11 +3,15 @@ recv/recv_nowait on empty, the I6 close contract — an aborting parent with
 unflushed pickles must not be held open by the queue's feeder thread — and its
 opposite, `flush`, which a process about to `os._exit` needs so its last
 message is not lost in that same feeder (F-7)."""
+import os
+import signal
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+
+import pytest
 
 from src.transport import MpQueueTransport
 
@@ -24,7 +28,9 @@ def test_unbounded_send_recv_preserves_order():
 
 def test_recv_nowait_on_empty_returns_none():
     t = MpQueueTransport()
+    t0 = time.monotonic()
     assert t.recv_nowait() is None
+    assert time.monotonic() - t0 < 0.5, "the driver counts on this not to sleep"
 
 
 def test_recv_nowait_returns_message_when_present():
@@ -111,6 +117,71 @@ def test_flush_is_what_survives_an_os_exit():
         assert p.exitcode == 0
     assert got[True] == ("stages", BIG)
     assert got[False] is None, "unflushed send survived os._exit — flush is dead code"
+
+
+def _blocked_child(results):
+    """Spawn target: one message sent, the next stuck halfway down the pipe."""
+    results.send("whole")
+    results.send(BIG)
+    time.sleep(60)
+
+
+@pytest.mark.parametrize("sig", [signal.SIGKILL, signal.SIGSTOP])
+def test_a_sender_that_stops_mid_message_does_not_hang_recv(sig):
+    """The render child spends most of a run here, its feeder partway through
+    a stack of images the parent has not read yet. Dead there or wedged, it
+    must not take the parent with it: the driver's liveness check runs only
+    when `recv` returns. The messages that did arrive whole still come out."""
+    import multiprocessing as mp
+    ctx = mp.get_context("spawn")
+    results = MpQueueTransport(maxsize=3, ctx=ctx)
+    p = ctx.Process(target=_blocked_child, args=(results,), daemon=True)
+    p.start()
+    assert results._q._reader.poll(30)      # the child is up and sending
+    time.sleep(0.5)                         # and its pipe is full
+    os.kill(p.pid, sig)
+
+    got = []
+    reader = threading.Thread(daemon=True, target=lambda: got.extend(
+        [results.recv(timeout=5), results.recv(timeout=0.2),
+         results.recv_nowait()]))
+    try:
+        reader.start()
+        reader.join(20)
+        assert not reader.is_alive(), "recv is waiting for bytes nobody will send"
+        assert got == ["whole", None, None]
+        t0 = time.monotonic()
+        assert results.recv(timeout=0.2) is None
+        assert time.monotonic() - t0 >= 0.2, "a silent pipe must pace the caller"
+    finally:
+        p.kill()
+        p.join(30)
+
+
+def test_a_message_that_arrives_over_several_recvs_is_whole():
+    """A timeout partway through a message keeps what has come, so the next
+    call finishes it and the one behind it is still in step."""
+    t = MpQueueTransport()
+    t.send(BIG)
+    t.send("next")
+    deadline, got = time.monotonic() + 30, []
+    pipe = t._q._reader
+    poll, calls = pipe.poll, [0]
+
+    def stutter(timeout):               # data, then a gap, then data
+        calls[0] += 1
+        return bool(calls[0] % 2) and poll(timeout)
+
+    pipe.poll = stutter
+    empty = 0
+    while len(got) < 2 and time.monotonic() < deadline:
+        m = t.recv(timeout=0.01)
+        if m is None:
+            empty += 1
+        else:
+            got.append(m)
+    assert got == [BIG, "next"]
+    assert empty > 2, "never interrupted: this asserts nothing"
 
 
 def _echo_child(tasks, results):

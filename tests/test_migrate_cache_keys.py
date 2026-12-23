@@ -278,6 +278,24 @@ def test_a_part_applied_rerun_does_not_call_the_leftover_unclaimed(tmp_path):
     assert already == 1 and unclaimed == []   # the source is spoken for
 
 
+def test_every_recipe_in_a_mixed_cache_is_re_keyed(tmp_path):
+    """A cache can hold two view recipes' vectors (`identity.VIEW_RECIPES`),
+    and run-params.json names only the last one used. The other's must move
+    too, or a migration quietly drops those models from the index."""
+    lib, kit, f = grown_library(tmp_path)
+    space = "google/siglip2-so400m-patch16-512"
+    old, new = args(model=space), args(model=f"{space}+p16-384-h1")
+    g = model(kit, "other.stl")
+    cache, _ = anchored_cache(tmp_path, [f, g], kit, new)
+    anchored_cache(tmp_path / "scrap", [f], kit, old)
+    for p in (tmp_path / "scrap/cache" / EMBEDS_SUBDIR).iterdir():
+        shutil.copy(p, cache / EMBEDS_SUBDIR)            # f holds both, g one
+    rekeyed, _, _, _ = plan_poses([f, g], cache, kit, lib)
+    moves, already, missing, unclaimed = plan_embeds([f, g], cache, new, rekeyed,
+                                                     kit, lib)
+    assert (len(moves), already, missing, unclaimed) == (3, 0, 0, [])
+
+
 # --- renders ----------------------------------------------------------------
 
 def test_renders_are_re_keyed_keeping_their_config(tmp_path):

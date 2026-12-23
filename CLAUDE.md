@@ -83,6 +83,20 @@ the first run the directory argument is usually optional.
 .venv/bin/python -m pytest tests/ -q                                   # the suite
 ```
 
+**Build the Filament module once per machine** (optional; the render child is
+about twice as fast with it):
+
+```
+.venv/bin/python build_filament.py    # g++, and a 20 MB download the first time
+```
+
+It compiles `src/filament_scene.cpp` against the Filament that Open3D 0.19 is
+built from, into `~/.cache/mini-classify/filament`, which every worktree shares.
+The file's name is a digest of the source and of the Open3D wheel, so after an
+edit to the source or a new wheel the child finds no module, says `Drawing with
+Open3D, about twice as slow: …`, and draws the same images through Open3D until
+the script is run again. `MINI_RENDERER=open3d` asks for Open3D, to compare.
+
 Stop a backgrounded server with `fuser -k <port>/tcp` — `pkill -f
 serve_api.py` also matches the shell running it, and kills the command it is
 part of.
@@ -177,7 +191,7 @@ against a scratch cache, not the project's entry point.
   over a bare interpreter's 48, never the total; and **a deferred import only
   fixes anything when the function's own signature already implies the
   dependency** — otherwise it moves the cost onto callers instead of removing
-  it. `up_axis_scores(mesh)` qualifies (you cannot hold an Open3D mesh without
+  it. A function taking an Open3D mesh qualifies (you cannot hold one without
   open3d); a helper returning a *string* from a torch-owning module did not,
   and charged 836 modules to every tool that built an argument parser. The
   numbers, the decomposition that redirected the fix, and the third failure
@@ -197,12 +211,17 @@ against a scratch cache, not the project's entry point.
   `multiprocessing`'s own `_exit_function` joins untimed too, which is why the
   child is discarded from `_children` on the give-up path.
 - **Filament's output depends on the scene's draw history**, not just its
-  current state. Measured three independent ways: across pose-cache states,
-  across batch position (the *same* binary differs from itself by 7.0e-03 per
-  embedding component when a model renders in company rather than alone), and
-  between two code paths that agree on geometry, camera, material and framing.
-  Renders are reproducible for a fixed sequence and not otherwise — never
-  compare pixels or embeddings across runs that drew different things first.
+  current state. Renders are reproducible for a fixed sequence and not
+  otherwise — never compare pixels or embeddings across runs that drew
+  different things first. Three things carry it. The *number of frames* drawn
+  sets the dither, which moves the typical view: files in reverse order move
+  one by a median 7e-04 in 1 − cosine (`sample60`, so400m at 512 px).
+  Open3D's *default far plane* remembers earlier meshes and the last camera and
+  drops cast shadows, so `_shoot` sets its own; do not go back to the default.
+  The *first frame of the process* sets a state of the shadow pass that later
+  meshes do not change. Turning post-processing off stops only the first of the
+  three. Read any A/B against a reversed-order run of the baseline
+  (`eval/render_drift.py`), in the same file order for both arms.
 - **`read_binary_stl`: the file outvotes a lying header** (commit `bd6be81`,
   for Materialise Magics files). The remaining guards — ASCII detection,
   finite/magnitude bound, whole-record remainder — are deliberate; don't

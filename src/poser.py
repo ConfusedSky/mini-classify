@@ -4,10 +4,11 @@ interfaces.md §Poser, actors_proposal.md §Poser).
 Never blocks, returns what to do next: `on_tiles` stashes the child's
 evidence and asks the Embedder for tile embeddings; `on_tile_embeds` runs the
 ensemble (the math lives in src/pose — `upright_scores`, `rank_up_scores`,
-`combine_up` — never reimplemented here) and either hands back `Resolved` or
-parks the file on an arbiter `Future`; `poll` resumes parked files each driver
-iteration. `fold_done`/`settle` are the abort pair that owns emptying
-`parked`, and `drop` is the driver's Failure arm forgetting a file.
+`combine_up`, `combine_tiled` — never reimplemented here) and hands back
+`Resolved`, asks the child for the ups it has not rendered, or parks the file
+on an arbiter `Future`; `poll` resumes parked files each driver iteration.
+`fold_done`/`settle` are the abort pair that owns emptying `parked`, and
+`drop` is the driver's Failure arm forgetting a file.
 
 **The Poser decides poses, never cache admission.** Every answer leaves here
 as `Resolved(file, index, pose_changed)` and the *driver* re-routes it
@@ -22,16 +23,16 @@ here building the task itself is exactly what reintroduces it.
 The Poser consumes geometry *scores* (computed child-side) and tiles, never
 the mesh; it holds no root and derives no identities — resolved poses go out
 through `record_pose`, Done's write API (I9/J6). The one torch touch is
-pulling `TileEmbeds.embeds` off the GPU (`.float().cpu().numpy()`), which
-needs no torch import. The contact sheet's PIL conversion happens here
-(`Image.fromarray` over the grid's first column) because arrays are what
+reading `TileEmbeds.embeds` as numpy, which needs no torch import. The contact
+sheet's PIL conversion happens here (`Image.fromarray` over each candidate's
+first azimuth) because arrays are what
 cross the process boundary.
 """
 from __future__ import annotations
 
 import sys
 from concurrent.futures import CancelledError, Future
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
 from typing import Callable
@@ -40,8 +41,8 @@ import numpy as np
 from PIL import Image
 
 from src import pose
-from src.messages import EmbedTilesRequest, Failure, PoseTiles, Resolved, \
-    TileEmbeds
+from src.messages import EmbedTilesRequest, Failure, PoseRenderTask, \
+    PoseTiles, Resolved, TileEmbeds
 from src.pose import Pose
 
 VLM_BACKENDS = (None, "gemini", "glm", "claude")
@@ -72,6 +73,16 @@ class ParkedFile:
     file: Path
     resolved: tuple                # (up, ratio, source, margin) — ensemble's answer
     future: Future
+
+
+@dataclass
+class Look:
+    """What has been seen of one unresolved file, over one or two looks."""
+    geo_scores: np.ndarray
+    force_escalate: bool
+    tiles: dict[int, list[np.ndarray]] = field(default_factory=dict)
+    sig: dict[int, float] = field(default_factory=dict)    # upright score per
+                                                           # UP_CANDIDATES index
 
 
 @dataclass
@@ -114,7 +125,7 @@ BREAKER_WINDOW_S = 60.0
 
 Vertex quota is a *rate*, refilled per minute (`--arbiter-min-interval` exists
 because the 2026-08-19 incident was a storm, not an outage): effective
-concurrency is WINDOW = 3 and VLM_BACKOFF makes five consecutive rate-limited
+concurrency is `--arbiter-workers`, at most WINDOW, and VLM_BACKOFF makes five consecutive rate-limited
 folds reachable in well under a minute, so N alone would let a sub-minute
 storm zero out an overnight run's arbitration (review 2, confirmed by Masa
 2026-08-21)."""
@@ -123,12 +134,14 @@ storm zero out an overnight run's arbitration (review 2, confirmed by Masa
 class Poser:
     def __init__(self, up_T: np.ndarray, down_T: np.ndarray, arbiter,
                  record_pose: Callable[[Path, int, Pose], None],
-                 vlm_cfg: VlmConfig, clock: Callable[[], float] = monotonic):
+                 vlm_cfg: VlmConfig, clock: Callable[[], float] = monotonic,
+                 recipe: pose.TileRecipe | None = None):
         self.up_T = up_T
         self.down_T = down_T
         self.arbiter = arbiter
         self.record_pose = record_pose
         self.cfg = vlm_cfg
+        self.recipe = recipe           # the render child's, or None: all six
         # Who this run's judgments are attributable to, stamped on every
         # arbitrated record so `--repose` can re-open the ones a *different*
         # arbiter settled. Computed once: it cannot change within a run.
@@ -140,10 +153,7 @@ class Poser:
         # emptying — and READ by the driver (P4): quiescence and the M4/N1
         # subtractions need membership, hence an exposed dict, not a predicate
         self.parked: dict[int, ParkedFile] = {}
-        # (geo_scores, tiles-grid, force_escalate) — everything from the
-        # PoseTiles that on_tile_embeds still needs once the Embedder answers
-        self._stash: dict[
-            int, tuple[np.ndarray, list[list[np.ndarray]], bool]] = {}
+        self._stash: dict[int, Look] = {}
         # The breaker (C5, docs/archive/tri-state-pass-2.md, 2026-08-21). Touched only
         # from the parent thread — `poll`/`fold_done`/`settle` and the driver's
         # routing all run there — so no lock, and the count is fold-ordered by
@@ -165,31 +175,56 @@ class Poser:
 
     # --- the ensemble ------------------------------------------------------
 
-    def on_tiles(self, m: PoseTiles) -> EmbedTilesRequest:
-        """Stash (geo_scores, tiles-grid, force_escalate) keyed by index and
-        return the embed request — the ensemble cannot finish without the
-        Embedder."""
-        self._stash[m.index] = (m.geo_scores, m.tiles, m.force_escalate)
-        flat = [im for row in m.tiles for im in row]   # candidate-major, the
-        return EmbedTilesRequest(file=m.file, index=m.index,   # grid's order
-                                 tiles=np.stack(flat))
+    def on_tiles(self, m: PoseTiles) \
+            -> EmbedTilesRequest | PoseRenderTask | Resolved | None:
+        """Stash the evidence keyed by index and return the embed request —
+        the ensemble cannot finish without the Embedder. With no tiles there
+        is nothing to embed: geometry decided, and this returns what
+        `on_tile_embeds` would."""
+        look = self._stash.setdefault(
+            m.index, Look(m.geo_scores, m.force_escalate))
+        look.tiles.update(m.tiles)
+        if not m.tiles:
+            return self._decide(m.file, m.index)
+        flat = [im for row in m.tiles.values() for im in row]  # candidate-major
+        return EmbedTilesRequest(file=m.file, index=m.index,
+                                 tiles=np.stack(flat),
+                                 px=self.recipe.px if self.recipe else None)
 
-    def on_tile_embeds(self, m: TileEmbeds) -> Resolved | None:
-        """Run the ensemble and return `Resolved` for the driver to re-route,
-        or None having parked the file on a submitted arbiter Future.
+    def on_tile_embeds(self, m: TileEmbeds) -> PoseRenderTask | Resolved | None:
+        """Average SigLIP's upright margin per candidate, then decide."""
+        look = self._stash[m.index]
+        fresh = [i for i in look.tiles if i not in look.sig]   # on_tiles' order
+        embeds = m.embeds.float().cpu().numpy()
+        sig = pose.upright_scores(embeds, self.up_T, self.down_T) \
+                  .reshape(len(fresh), -1).mean(axis=1)
+        look.sig.update(zip(fresh, sig))
+        return self._decide(m.file, m.index)
+
+    def _decide(self, file: Path, index: int) -> PoseRenderTask | Resolved | None:
+        """Run the ensemble over what has been seen. Returns `Resolved` for the
+        driver to re-route, None having parked the file on a submitted arbiter
+        Future, or a `PoseRenderTask` for the ups nobody has rendered yet: the
+        vote is unsure, or the arbiter is about to be asked and its sheet
+        numbers all six. That second look is the last — it leaves none unseen.
 
         The ensemble is the CLI's old `resolve_up`'s, and now the only one
         (that single-process arrangement was deleted 2026-08-18), with the
-        geometry half already computed child-side: rank geo_scores, average
-        SigLIP's upright margin per candidate, combine, and record which tier
-        *moved* the answer. The resolved pose is recorded through record_pose
-        BEFORE any park — that recording is settle's abandonment floor (I15)."""
-        geo_scores, grid, force_escalate = self._stash.pop(m.index)
-        embeds = m.embeds.float().cpu().numpy()        # the one GPU pull
-        sig = pose.upright_scores(embeds, self.up_T, self.down_T) \
-                  .reshape(len(grid), -1).mean(axis=1)
+        geometry half already computed child-side: rank geo_scores, combine
+        with SigLIP's, and record which tier *moved* the answer. The resolved
+        pose is recorded through record_pose BEFORE any park — that recording
+        is settle's abandonment floor (I15)."""
+        look = self._stash[index]
+        geo_scores, force_escalate = look.geo_scores, look.force_escalate
         geo_idx, ratio, _best = pose.rank_up_scores(geo_scores)
-        idx, margin = pose.combine_up(geo_scores, sig)
+        if not look.sig:                               # geometry decided alone
+            idx, margin = geo_idx, pose.geometry_lead(geo_scores)
+        elif self.recipe:
+            idx, margin = pose.combine_tiled(geo_scores, look.sig,
+                                             self.recipe.siglip_range)
+        else:
+            idx, margin = pose.combine_up(
+                geo_scores, np.array([look.sig[i] for i in sorted(look.sig)]))
         source = "geometry" if idx == geo_idx else "siglip"
         up = tuple(float(v) for v in pose.UP_CANDIDATES[idx])
         resolved = (up, ratio, source, margin)
@@ -206,17 +241,27 @@ class Poser:
         # so the breaker and an absent backend override the force.
         gated = force_escalate or pose.needs_arbiter_margin(
             margin, self.cfg.margin_threshold)
-        if gated and self.can_arbitrate():
+        escalate = gated and self.can_arbitrate()
+        unseen = tuple(i for i in range(len(pose.UP_CANDIDATES))
+                       if i not in look.tiles)
+        # Unsure by the fixed threshold rather than this run's gate, so that
+        # without an arbiter `--up-margin` cannot move a pick.
+        if unseen and (pose.needs_arbiter_margin(margin) or escalate):
+            return PoseRenderTask(file, index, candidates=unseen)
+        del self._stash[index]
+        if escalate:
             # The park-time record is `False`, not absent (C3,
             # docs/archive/tri-state-pass-2.md, 2026-08-21): every completion path
             # overwrites it, so the settle-record, the CancelledError
             # re-record and the (defensive) drop-on-parked path all become
             # consequences of the default rather than special cases.
-            self.record_pose(m.file, m.index,
+            self.record_pose(file, index,
                              self._make_pose(*resolved, arbitrated=False))
-            sheet_tiles = [Image.fromarray(row[0]) for row in grid]
-            future = self.arbiter.submit(self._vlm_call(m.file, sheet_tiles))
-            self.parked[m.index] = ParkedFile(m.file, resolved, future)
+            # sorted: tile n on the sheet is UP_CANDIDATES[n - 1] to `_fold`
+            sheet_tiles = [Image.fromarray(look.tiles[i][0])
+                           for i in sorted(look.tiles)]
+            future = self.arbiter.submit(self._vlm_call(file, sheet_tiles))
+            self.parked[index] = ParkedFile(file, resolved, future)
             return None
         # The gate fired and no call was made — whatever the reason (no
         # backend, an `off` run, a degraded run, the breaker tripped). Marking
@@ -224,10 +269,10 @@ class Poser:
         # for everything it resolves; ungated resolutions make no claim.
         if gated:
             self.gate_fired_no_call += 1
-        self.record_pose(m.file, m.index,
+        self.record_pose(file, index,
                          self._make_pose(*resolved,
                                          arbitrated=False if gated else None))
-        return self._resolved(m.file, m.index, source)
+        return self._resolved(file, index, source)
 
     # --- resuming parked files --------------------------------------------
 

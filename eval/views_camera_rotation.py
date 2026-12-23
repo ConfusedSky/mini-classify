@@ -9,9 +9,12 @@ elevations, and the roundtrip spike that produced the residency numbers
 *rotated held meshes* (`overlap_spike.roundtrip_child`). This script tested the
 draft rule and it failed: the ambient fill is a world-fixed environment map, so
 rotating the rig lights the geometry differently, and every cached embedding
-was computed with the mesh rotated. `views` now rotates a **copy** of the
-resident mesh (interfaces.md §Render child), and the third arm below is the
-proof that the reworked `views` reproduces the reference path byte for byte.
+was computed with the mesh rotated. `views` therefore turns the geometry
+(interfaces.md §Render child).
+
+The third arm proved that byte for byte while `views` framed its shots like the
+reference. It fits each view to the silhouette now, so `views` against `mesh`
+reports the framing, and only the `camera` finding can still be rerun.
 
 Method (harness pattern from eval/render_determinism.py): Filament's default
 post-processing is temporally dithered — repeats of the *same* render differ
@@ -30,9 +33,9 @@ Three render paths per model x candidate up:
 
   camera   the rejected rule, kept so the finding stays reproducible:
            `_show` + `_shoot_rotated`, i.e. what `views` used to be
-  views    production today — `Renderer.views`, a rotated copy per visit,
-           run twice (fresh `LoadedMesh`, then residency hit). The repeat is
-           doing two jobs: a mutated resident original would come back
+  views    production today — `Renderer.views`, the uploaded geometry turned
+           by its scene transform, run twice (fresh `LoadedMesh`, then
+           residency hit). The repeat is doing two jobs: a mutated resident original would come back
            double-rotated, and a case that is not byte-stable against *itself*
            is the renderer's own floor rather than a path difference (the
            add/remove churn here is heavier than render_determinism.py's
@@ -64,10 +67,14 @@ from src.pose import rotation_to_z_up, view_angles
 from src.renderer import Renderer, orbit_camera
 
 
+# The toggles below are Open3D's, so this has to be its scene.
+os.environ["MINI_RENDERER"] = "open3d"
+
+
 def configure(r, arm):
-    view = r._renderer.scene.view
+    view = r.scene._renderer.scene.view
     view.set_post_processing(arm == "default")
-    r._renderer.scene.scene.enable_indirect_light(arm != "noibl")
+    r.scene._renderer.scene.scene.enable_indirect_light(arm != "noibl")
 
 
 def render_camera_path(r, lm, index, up, angles):
@@ -80,26 +87,25 @@ def render_camera_path(r, lm, index, up, angles):
 
 
 def render_views_path(r, lm, index, up):
-    """Production: `Renderer.views` — a rotated copy of the resident mesh."""
+    """Production: `Renderer.views` — the resident mesh turned in the scene."""
     return np.stack(r.views(lm, index, up))
 
 
-def render_mesh_path(r, mesh, up, angles):
+def render_mesh_path(r, lm, up, angles):
     """The reference: mesh.rotate + render_views' framing + plain cams."""
-    rm = o3d.geometry.TriangleMesh(mesh)                  # copy; keep original
+    rm = o3d.geometry.TriangleMesh(
+        o3d.utility.Vector3dVector(lm.tris.reshape(-1, 3).astype(float)),
+        o3d.utility.Vector3iVector(np.arange(3 * len(lm.tris)).reshape(-1, 3)))
     rm.rotate(rotation_to_z_up(np.asarray(up, dtype=float)), center=(0, 0, 0))
-    scene = r._renderer.scene
-    if r._visible is not None:                            # hide the resident
-        scene.show_geometry(r._visible, False)            # geometry so only
-        r._visible = None                                 # the copy renders
-    scene.add_geometry("__ref__", rm, r._material)
+    r.scene.add("__ref__", loader.from_open3d(rm))
+    r.scene.show("__ref__")                               # hides the resident
     bounds = rm.get_axis_aligned_bounding_box()
     center = np.asarray(bounds.get_center(), dtype=float)
     radius = float(np.linalg.norm(bounds.get_extent()) * 1.4)
     cams = [(center, *orbit_camera(center, radius, az, elev))
             for az, elev in angles]
     images = np.stack(r._shoot(cams))
-    scene.remove_geometry("__ref__")
+    r.scene.remove("__ref__")
     return images
 
 
@@ -118,8 +124,8 @@ def one_case(r, lm, index, up, angles):
     cam3 = render_camera_path(r, None, index, up, angles)  # re-show repeat
     new1 = render_views_path(r, lm, index, up)            # production, cold
     new2 = render_views_path(r, None, index, up)          # residency hit
-    ref1 = render_mesh_path(r, lm.mesh, up, angles)
-    ref2 = render_mesh_path(r, lm.mesh, up, angles)
+    ref1 = render_mesh_path(r, lm, up, angles)
+    ref2 = render_mesh_path(r, lm, up, angles)
     cam_max, cam_frac, _ = delta(cam2, ref1)
     new_max, new_frac, new_px = delta(new1, ref1)
     rep_max, _, rep_px = delta(new1, new2)
@@ -196,7 +202,7 @@ def main():
     new1 = render_views_path(r, lm, 30_001, up)
     new2 = render_views_path(r, None, 30_001, up)
     cam1 = render_camera_path(r, None, 30_001, up, angles)
-    ref1 = render_mesh_path(r, lm.mesh, up, angles)
+    ref1 = render_mesh_path(r, lm, up, angles)
     noise_max, noise_frac, _ = delta(new1, new2)
     cvm_max, cvm_frac, _ = delta(cam1, ref1)
     vvm_max, vvm_frac, _ = delta(new1, ref1)
@@ -229,7 +235,7 @@ def main():
     verdict = "PASS" if not fails else f"FAIL ({len(fails)}/{n} differ)"
     cam_fails = sum(not row["camera_identical"] for row in rows)
     noibl_cam_fails = sum(not row["camera_identical"] for row in results["noibl"])
-    print(f"\nviews (rotated copy) vs mesh.rotate, nopost, {n} model x up "
+    print(f"\nviews (tight fit, so FAIL is expected) vs mesh.rotate, nopost, {n} model x up "
           f"cases, {n_views} views each: {verdict}")
     print(f"  byte-identical to the reference: {identical}/{n}; "
           f"repeat-stable against itself: {n - len(unstable)}/{n}")

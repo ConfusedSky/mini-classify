@@ -10,8 +10,15 @@ this is the quick "what did we decide about X" index. A question graduates here
 ## Pose, ensemble and arbiter
 
 - **`UP_TILE_AZIMUTHS = 2`** — adopted; halving the azimuths flips zero ensemble
-  picks on all 49 labels, at one extra escalation.
+  picks on all 49 labels, at one extra escalation. Still what an uncalibrated
+  tower gets; a tower with a `pose.tile_recipe` uses one.
   [2026-08-13 roundtrip](docs/learnings/2026-08-13-roundtrip-tiles-and-the-full-label-set.md)
+- **Do all six up candidates need a SigLIP tile?** — no. Geometry decides alone
+  when it leads clearly; otherwise +Z, +Y and any up geometry argues for get one
+  tile, and the rest only when that vote is unsure. No worse (190/201 against 185
+  on the poolable labels, a tie on moved picks outside them) at 1.6–1.7× the
+  indexing rate.
+  [2026-12-22 only tile the ups that can win](docs/learnings/2026-12-22-only-tile-the-ups-that-can-win.md)
 - **Gate the VLM on the ensemble's margin** — shipped as
   `pose.needs_arbiter_margin`, `MARGIN_THRESHOLD = 0.45`, exposed as
   `--up-margin`; ~20% escalation instead of ~55%.
@@ -89,10 +96,17 @@ this is the quick "what did we decide about X" index. A question graduates here
 - **Prefetch mesh loads** — obsolete; the numpy STL parser took `mesh-wait`
   from 18.6% of a run to 0.4%.
   [2026-08-13 instrumented](docs/learnings/2026-08-13-instrumented.md)
+- **Upload the mesh once** — done; the pose tiles move the camera over one
+  upload, and since 2026-12-22 the views turn that same upload through its scene
+  transform. [2026-12-22 one upload and an exact fit](docs/learnings/2026-12-22-one-upload-and-an-exact-fit.md)
 - **Split the VLM pass from the render pass** — closed by removal; the arbiter
   is a thread pool of network calls, so no second model lands on the 4060.
 - **Dedup pass over the wave-1 `src/` modules** — done; keying helpers moved to
   `src/identity.py`, the AST sweep comes back empty, no cache invalidated.
+- **`MpQueueTransport.recv(timeout)` is not bounded once a partial message is in
+  the pipe** (#26) — it is now: the timeout still holds partway through a
+  message, and a partial one is kept for the next call.
+  [2026-12-22 keeping both sides fed](docs/learnings/2026-12-22-keeping-both-sides-fed.md)
 
 ## Decisions on scope
 

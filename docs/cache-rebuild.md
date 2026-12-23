@@ -263,7 +263,8 @@ the stdlib-side leaf, and a key-naming tool may not be made to import a
 rendering library to name a key. `cache_key_from_identity` appends `|r{N}`.
 The changelog is `RIG_VERSION`-shaped and names the whole recipe as rebuilt:
 per-view tight fit (`renderer.tight_view_cams`, 45° FOV matching `_shoot`,
-margin 1.05, seeded 200k subsample), pose tiles left on the fixed 1.4×
+margin 1.05, seeded 200k subsample until 2026-12-22 and every vertex since;
+see below), pose tiles left on the fixed 1.4×
 extent-norm orbit, sun 90000 / fill 10000, `defaultLit` at 0.7 grey, and the
 exact `_AXIS_ROTATIONS` from §1.
 
@@ -272,6 +273,18 @@ things and move independently: `ev` versions the *derivation* (bytes →
 embedding — a parser swap bumps it), `r` versions the *pixels that derivation
 runs on* (a light, the FOV, the rotation table). The `ev2` bump remains the
 hand-made stand-in it was for the one recipe change that predates this.
+
+**Changed 2026-12-22 without a bump.** The fit reads every vertex instead of
+the subsample, and the far plane is ten orbit distances instead of Open3D's
+default. Re-rendered vectors sit about as far from `embed-cache512` as main's
+own re-renders do, and pilot nDCG@20 does not move
+(`docs/learnings/2026-12-22-one-upload-and-an-exact-fit.md`), so `r` stays at 1
+and the cache stays valid. The pose tiles moved less than main moves them in
+another file order, so `POSE_CACHE_VERSION` stays as well. A cache that grows across that date mixes both
+framings, mostly visible on meshes over 200k vertices, which the subsample
+could crop. It also mixes shadows: Open3D's far plane had dropped some, and the
+fixed one draws them (`gorillarm1.stl` moves the most, up to 3e-02). A rebuild makes them one framing; nothing else has to be
+deleted for it.
 
 **Deviation from this section's text, recorded so it reads as chosen.** §6 says
 to introduce the version unconditional, because a rebuild leaves "no entries to
@@ -436,7 +449,8 @@ already names — **~1227 paid calls** on `embed-cache2` (39–44 % of ~2800
 models; `src/pose.py`'s `MARGIN_THRESHOLD` comment, review U4), about $0.30
 of API — but the money is the small half. Each of the ~1227 is a full
 `PoseRenderTask` (3–28 s of child work), the arbiter tail is bounded by
-`WINDOW = 3` at a 24 s mean call — **~2.7 h even with perfect overlap** — and
+`--arbiter-workers` (4, and never more than `WINDOW`) at a 24 s mean call — **~2 h even with perfect
+overlap** — and
 under `--save-renders` every pose the arbiter moves forces a redraw. **The
 first arbiter-on run after this ships is an overnight job on `embed-cache2`**,
 not a lunch break; plan it as one, and run it with the paced arbiter above.
@@ -458,6 +472,55 @@ in the four-state machine, and it is accepted: the ensemble is now confident,
 so settling it is arguably correct, and preserving the old marker would need
 the Poser to read the store, which J6 forbids. Never quote "the marked
 population" as an exact count across runs.
+
+## 9. `pose.READABLE_POSE_VERSIONS` still reads v4 poses
+
+`POSE_CACHE_VERSION` went to 5 on 2026-12-22, when posing stopped tiling all
+six ups (`pose.TileRecipe`). Some fresh picks differ from v4's, so new entries
+have to say which ensemble wrote them. The loader still accepts v4 as answered.
+
+Dropping v4 would have cost `embed-cache512` everything §3 warns about: 3,380
+entries re-posed, 1,526 paid arbiter judgments gone, `front_view` recomputed,
+and a new embedding for every model whose up moved. v5 is no worse than v4 on
+the labels and much cheaper to compute, which is a reason to use it for new
+models and not a reason to redo old ones
+([the write-up](learnings/2026-12-22-only-tile-the-ups-that-can-win.md)).
+
+What the shim costs until then: a v4 margin was measured on the old scale (two
+azimuths, SigLIP min-maxed over six), so one `--up-margin` reads the two
+populations slightly differently. And a checkout from before the bump drops v5
+entries, so do not run one against a cache a newer one has written to.
+
+**At a rebuild:** delete 4 from `READABLE_POSE_VERSIONS`, or the constant with
+it, and `test_v4_entries_stay_answered`.
+
+## 10. Two ways to embed a view, in one cache
+
+A `--model` with a view recipe (`identity.VIEW_RECIPES`) writes vectors into
+the same space as the checkpoint it names, and `cachedir.cached_embeds` reads
+either name's `.npy` for either. That fallback exists so `embed-cache512` can
+take new models through the cheaper tower without re-embedding the ones it
+has. It costs up to one extra `stat` per model for each recipe listed, and it
+means switching `--model` back never re-embeds what a recipe wrote.
+
+**At a rebuild:** pick one name and write the whole collection with it. Then
+every recipe the rebuilt cache does not use can leave `VIEW_RECIPES`, with its
+file in `src/weights/`, once no other cache holds its vectors. If one name is
+left, `same_space` and the loop in `cached_embeds` go too. A rebuild that
+changes the pixels needs a refitted head first (`eval/fit_view_head.py`), and
+a refitted head is a new name.
+
+## 11. The geometry scores draw Open3D's sample points
+
+`pose._sample_draws` and `pose._twice_areas` repeat Open3D's
+`sample_points_uniformly` to the last bit: its generator, its order of draws,
+its rounding. Nothing about a good up-axis score needs that. It is there so that
+poses resolved before 2026-12-22 and after it are the same poses, with no
+`POSE_CACHE_VERSION` bump. A rebuild that re-resolves every pose may take any
+seeded sample instead, or score the triangles' areas without sampling. The
+Open3D comparisons in `tests/test_pose.py` go with it.
+
+---
 
 ## Not on this list
 

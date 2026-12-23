@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from src.pose import Pose
+from src.pose import Pose, TileRecipe
 
 if TYPE_CHECKING:
     import torch
@@ -43,6 +43,11 @@ class PoseRenderTask:              # pose unknown → render candidate tiles
                                    # Poser through PoseTiles below — the Poser
                                    # never sees the task, and re-derives
                                    # nothing: it holds no store (J6)
+    candidates: tuple[int, ...] | None = None
+                                   # None, from `route`: a first look, and the
+                                   # child picks the ups from geometry. Set, by
+                                   # the Poser: a second look at these ups of a
+                                   # file whose geometry it already holds
 
 
 @dataclass(frozen=True)
@@ -80,11 +85,15 @@ class EndOfInput:                  # terminates the child. A message, not None:
 class PoseTiles:                   # → Poser
     file: Path
     index: int
-    geo_scores: np.ndarray         # up_axis_scores from the child's mesh: the
+    geo_scores: np.ndarray | None  # up_axis_scores from the child's mesh: the
                                    # mesh never crosses the boundary, so its
-                                   # geometry evidence must
-    tiles: list[list[np.ndarray]]  # [candidate][azimuth] — the grid, not a
-                                   # flat list (D7)
+                                   # geometry evidence must. None on a second
+                                   # look: the first one carried it
+    tiles: dict[int, list[np.ndarray]]
+                                   # UP_CANDIDATES index -> its azimuths (D7).
+                                   # Keyed, because the child may render any
+                                   # subset and the arbiter answers by index.
+                                   # Empty: geometry decided alone
     force_escalate: bool = False   # echoed back from the PoseRenderTask that
                                    # caused this render. The child decides
                                    # nothing with it; it rides here because
@@ -130,13 +139,16 @@ class EmbedTilesRequest:           # Poser → Embedder
     index: int
     tiles: np.ndarray              # stacked, order-preserving; the Poser keeps
                                    # the [candidate][azimuth] grouping
+    px: int | None = None          # the size the tower reads them at; None is
+                                   # its own, through the processor
 
 
 @dataclass(frozen=True)
 class TileEmbeds:                  # Embedder → Poser (back-edge; parent-only,
     file: Path                     # never pickled)
     index: int
-    embeds: torch.Tensor           # on device; the Poser pulls it off the GPU
+    embeds: torch.Tensor           # on the host, filled once its Launched
+                                   # has been waited on
 
 
 # --- Into Done — D5 ---------------------------------------------------------
@@ -157,8 +169,7 @@ class Embedded:                    # Embedder → Done: fresh embeddings to scor
     file: Path                     # (parent-only, never pickled)
     index: int
     pose: Pose
-    embeds: torch.Tensor           # stays on device: Done's scoring matmul
-                                   # against the text embeddings runs on the GPU
+    embeds: torch.Tensor           # on the host, as TileEmbeds'
 
 
 @dataclass(frozen=True)
@@ -217,6 +228,9 @@ class RenderConfig:                # handed whole to the child at spawn — it
                                          # child re-derives its own timing from
                                          # it (F-7) and everything in here has
                                          # to survive the pickle (I13)
+    tile_recipe: TileRecipe | None = None   # None sweeps all six ups. The
+                                         # Poser must hold the same one: it
+                                         # votes on what this child renders
 
 
 @dataclass                         # NOT frozen — live references, not a message

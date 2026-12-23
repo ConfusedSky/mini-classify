@@ -65,8 +65,8 @@ def render_one(renderer, f, up):
     uint8 stacks.
 
     The mesh is admitted once and both calls share the slot, which is the
-    residency the roundtrip arm is here to measure: `views` rotates a *copy*
-    (I11), so the resident original stays clean for the next visit.
+    residency the roundtrip arm is here to measure: `views` turns the
+    uploaded geometry (I11), so the host mesh stays clean for the next visit.
     """
     lm, i = rig.load(f), rig.index()
     grid = rig.pose_tiles(renderer, lm, index=i)
@@ -105,8 +105,8 @@ def roundtrip_child(work, size, views, elevations, out_q, pose_q, inflight):
         i, up = pose_q.get()
         lm, slot = resident.pop(i)
         t0 = time.perf_counter()
-        # `Renderer.views` rotates a copy — the resident original is never
-        # mutated, which is what makes a second visit at another up correct
+        # `Renderer.views` turns the uploaded geometry — the host mesh is
+        # never mutated, which is what makes a second visit at another up correct
         arr = np.stack(rig.views(renderer, lm, np.array(up, dtype=float), index=slot))
         out_q.put(("views", i, arr, time.perf_counter() - t0))
 
@@ -116,7 +116,7 @@ def roundtrip_child(work, size, views, elevations, out_q, pose_q, inflight):
         t0 = time.perf_counter()
         try:
             lm, slot = rig.load(Path(f)), rig.index()
-            geo = pose.up_axis_scores(lm.mesh)
+            geo = pose.up_axis_scores(lm.tris)
             grid = rig.pose_tiles(renderer, lm, index=slot)
         except Exception as e:
             out_q.put(("error", i, Path(f).name, str(e)))

@@ -15,33 +15,95 @@ from src import pose
 REPO = Path(__file__).resolve().parent.parent
 
 
-def prepared(mesh):
+def triangles(mesh):
+    return np.asarray(mesh.vertices, np.float32)[np.asarray(mesh.triangles)]
+
+
+def soup(tris):
+    tris = np.asarray(tris, np.float32)
+    return o3d.geometry.TriangleMesh(
+        o3d.utility.Vector3dVector(tris.reshape(-1, 3).astype(float)),
+        o3d.utility.Vector3iVector(np.arange(3 * len(tris)).reshape(-1, 3)))
+
+
+def scores_through_open3d(mesh, n_samples=4000):
+    """How every score in a pose cache written before `up_axis_scores` read
+    arrays was made, and so what it still has to return."""
     mesh.compute_vertex_normals()
-    return mesh
+    o3d.utility.random.seed(pose.SAMPLE_SEED)
+    pcd = mesh.sample_points_uniformly(n_samples, use_triangle_normal=True)
+    pts, normals = np.asarray(pcd.points), np.asarray(pcd.normals)
+    scores = []
+    for up in pose.UP_CANDIDATES:
+        h = pts @ up
+        extent = h.max() - h.min()
+        scores.append(0.0 if extent <= 0 else float(np.mean(
+            (h < h.min() + 0.02 * extent) & (normals @ up < -0.9))))
+    return np.array(scores)
+
+
+@pytest.mark.parametrize("name", ["bunny", "torus", "blocky_building"])
+def test_up_axis_scores_are_open3ds(name):
+    mesh = o3d.io.read_triangle_mesh(str(REPO / "test-stls" / f"{name}.stl"))
+    want = scores_through_open3d(mesh)
+    assert want.max() > 0
+    assert np.array_equal(pose.up_axis_scores(triangles(mesh)), want)
+
+
+NAN = float("nan")
+LINE = [(0, 0, 0), (1, 1, 1), (2, 2, 2)]
+FLAT = [(0, 0, 0), (0, 1, 0), (1, 0, 0)]
+
+
+@pytest.mark.parametrize("tris", [
+    [FLAT],                                       # one triangle: a draw fewer
+    [FLAT, [(0, 0, 1), (1, 0, 1), (0, 1, 1)]],
+    [LINE, LINE],                                 # no area anywhere
+    [[(3, 3, 3)] * 3] * 4,                        # one point
+    [LINE, FLAT, LINE],                           # no area here and there
+    [FLAT, [(0, 0, NAN), (1, 0, 1), (0, 1, 1)]],
+    [[(0, 0, NAN), (1, 0, 1), (0, 1, 1)], FLAT],
+    [FLAT, [(0, 0, float("inf")), (1, 0, 1), (0, 1, 1)], FLAT],
+], ids=["one", "two", "lines", "point", "some-lines", "nan", "nan-first", "inf"])
+def test_up_axis_scores_are_open3ds_for_a_broken_mesh(tris):
+    """A binary STL whose header count is right is read whatever its corners
+    hold, so these reach the sampler and always have."""
+    tris = np.array(tris, np.float32)
+    assert np.array_equal(pose.up_axis_scores(tris), scores_through_open3d(soup(tris)))
+
+
+def test_the_sampler_agrees_with_open3d_across_chunks():
+    rng = np.random.default_rng(3)
+    tris = (rng.normal(size=(2 * pose.AREA_CHUNK + 9, 1, 3)) * 40
+            + rng.normal(size=(2 * pose.AREA_CHUNK + 9, 3, 3))).astype(np.float32)
+    tris[:4000, :, 2] = -200                      # a base worth finding
+    want = scores_through_open3d(soup(tris))
+    assert want[0] > 0
+    assert np.array_equal(pose.up_axis_scores(tris), want)
 
 
 def test_cone_up_is_decisive():
     # a cone has exactly one flat face (its base) -> unambiguous print base
-    cone = prepared(o3d.geometry.TriangleMesh.create_cone(radius=0.5, height=2.0))
-    up, ratio, best = pose.detect_up_axis(cone)
+    cone = o3d.geometry.TriangleMesh.create_cone(radius=0.5, height=2.0)
+    up, ratio, best = pose.detect_up_axis(triangles(cone))
     assert np.allclose(up, [0, 0, 1])
     assert best > pose.ABS_SCORE_FLOOR
     assert ratio < 0.6
 
 
 def test_rotated_cone_finds_new_up():
-    cone = prepared(o3d.geometry.TriangleMesh.create_cone(radius=0.5, height=2.0))
+    cone = o3d.geometry.TriangleMesh.create_cone(radius=0.5, height=2.0)
     # Rx(-90deg) maps the model's up (+Z) onto +Y
     cone.rotate(o3d.geometry.get_rotation_matrix_from_xyz((-np.pi / 2, 0, 0)),
                 center=(0, 0, 0))
-    up, ratio, best = pose.detect_up_axis(cone)
+    up, ratio, best = pose.detect_up_axis(triangles(cone))
     assert np.allclose(up, [0, 1, 0])
 
 
 def test_cylinder_is_ambiguous():
     # flat cap on both ends: +Z and -Z score the same -> ratio ~ 1
-    cyl = prepared(o3d.geometry.TriangleMesh.create_cylinder(radius=0.5, height=2.0))
-    up, ratio, best = pose.detect_up_axis(cyl)
+    cyl = o3d.geometry.TriangleMesh.create_cylinder(radius=0.5, height=2.0)
+    up, ratio, best = pose.detect_up_axis(triangles(cyl))
     assert abs(float(up @ np.array([0.0, 0.0, 1.0]))) > 0.99  # either cap wins
     assert ratio > 0.6
 
@@ -655,6 +717,75 @@ def test_pose_cache_drops_stale_versions(tmp_path):
     assert set(pose.load_pose_cache(tmp_path)) == {"current"}
 
 
+@pytest.mark.parametrize("arbiter", [True, False])
+def test_v4_entries_stay_answered(tmp_path, arbiter):
+    """embed-cache512 is all v4: re-posing it because v5 landed would cost a
+    collection of renders and every paid judgment in it."""
+    v4 = {"up": [0.0, 1.0, 0.0], "confidence": 0.4, "margin": 0.2, "v": 4}
+    cache = {"judged": {**v4, "source": "geometry", "arbitrated": True,
+                        "arbiter": "gemini/x"},
+             "moved": {**v4, "source": "vlm", "arbitrated": True},
+             "clear": {**v4, "source": "siglip", "margin": 1.1}}
+    pose.save_pose_cache(tmp_path, cache)
+    got = pose.load_pose_cache(tmp_path)
+    assert got == cache
+    assert all(pose.pose_is_sufficient(e, arbiter, pose.MARGIN_THRESHOLD)
+               for e in got.values())
+
+
+# --- the tile recipe ---------------------------------------------------------
+
+def test_only_a_calibrated_tower_and_tile_size_has_a_recipe():
+    so400m = "google/siglip2-so400m-patch16-512"
+    assert pose.tile_recipe(so400m, 512)
+    assert pose.tile_recipe(so400m + "+p16-384-h1", 512) == pose.tile_recipe(so400m, 512)
+    assert pose.tile_recipe(so400m, 1024) is None
+    assert pose.tile_recipe("google/siglip2-base-patch16-256", 512) is None
+
+
+def test_the_geometry_lead_never_overstates_geometrys_own_vote():
+    """Deciding alone on a lead `combine_up` would not have given is the unsafe
+    direction."""
+    for geo in ([0.5, 0.1, 0, 0, 0, 0], [0.01, 0.004, 0, 0.002, 0, 0], [0.0] * 6):
+        geo = np.array(geo)
+        assert pose.geometry_lead(geo) == pytest.approx(
+            pose.combine_up(geo, np.zeros(6))[1])
+    geo = np.array([0.5, 0.3, 0.2, 0.2, 0.2, 0.2])         # no up scores zero
+    assert pose.geometry_lead(geo) < pose.combine_up(geo, np.zeros(6))[1]
+
+
+def test_combine_tiled_never_picks_an_up_it_has_no_tile_for():
+    geo = np.array([0.0, 0.03, 0.0, 0.029, 0.0, 0.0])      # argues for -Z, -Y
+    idx, _ = pose.combine_tiled(geo, {0: 0.0, 2: 0.0}, 0.036)
+    assert idx in (0, 2)
+
+
+def test_combine_tiled_reads_geometry_against_all_six_ups():
+    """Two bases almost as good as each other are a close call. Scaled over the
+    tiled pair alone, the better one would get a whole vote."""
+    geo = np.array([0.5, 0.0, 0.4, 0.0, 0.0, 0.0])
+    idx, margin = pose.combine_tiled(geo, {0: 0.0, 2: 0.0}, 0.036)
+    assert idx == 0
+    assert margin == pytest.approx(0.2 - pose.AXIS_PRIOR[2])
+
+
+@pytest.mark.parametrize("rare", [1, 3, 4, 5])
+def test_an_unlikely_up_needs_more_than_a_slight_lead(rare):
+    none = np.zeros(6)
+    assert pose.combine_tiled(none, {0: 0.0, rare: 0.2}, 1.0)[0] == 0
+    assert pose.combine_tiled(none, {0: 0.0, rare: 0.6}, 1.0)[0] == rare
+
+
+def test_combine_tiled_scales_siglip_by_the_range_and_not_to_a_full_vote():
+    """Two candidates a hair apart must come out unsure; min-max would hand the
+    larger one a whole vote."""
+    none = np.zeros(6)
+    idx, margin = pose.combine_tiled(none, {0: 0.0, 2: 0.0036}, 0.036)
+    assert idx == 2
+    assert margin == pytest.approx(0.1 + pose.AXIS_PRIOR[2])
+    assert pose.needs_arbiter_margin(margin)
+
+
 def test_combine_up_reports_the_winning_margin():
     geo = np.array([1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     agree = np.array([1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
@@ -1250,7 +1381,7 @@ def test_an_entry_below_the_current_version_never_reaches_from_cache(tmp_path):
     constructing."""
     pose.save_pose_cache(tmp_path, {
         "old": {"up": [0, 0, 1], "source": "geometry", "margin": 0.9,
-                "v": pose.POSE_CACHE_VERSION - 1},
+                "v": pose.READABLE_POSE_VERSIONS[0] - 1},
         "unversioned": {"up": [0, 0, 1], "source": "geometry", "margin": 0.9},
         "current": {"up": [0, 0, 1], "confidence": 0.5, "source": "geometry",
                     "margin": 0.9, "v": pose.POSE_CACHE_VERSION}})
@@ -1350,10 +1481,8 @@ def test_importing_pose_does_not_import_torch_or_src_peers():
     inspect sys.modules.
 
     **open3d counts too**, and did not until review caught the gap
-    (2026-08-19): the table permits it only inside `up_axis_scores`, and both
-    functions that moved here from `renderer` are pure numpy precisely so that
-    stays true. Without this clause the whole premise of the move rested on a
-    manual check nobody would rerun."""
+    (2026-08-19): everything here is pure numpy, `up_axis_scores` included, and
+    without this clause that rested on a manual check nobody would rerun."""
     allowed = "{'src', 'src.pose', 'src.identity'}"
     code = ("import sys; from src import pose; "
             "bad = [k for k in sys.modules if k in ('torch', 'open3d') "

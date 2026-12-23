@@ -76,6 +76,10 @@ class PoseRenderTask:              # pose unknown → render candidate tiles
                                    # --repose: the Poser must escalate this
                                    # file whatever its FRESH margin does
                                    # against the gate (2026-08-31, pass 3)
+    candidates: tuple[int, ...] | None = None
+                                   # None: a first look, the child picks the
+                                   # ups. Set by the Poser: a second look at
+                                   # these ups (2026-12-22)
 
 @dataclass(frozen=True)
 class EmbedRenderTask:             # pose resolved → render classification views
@@ -136,15 +140,19 @@ on abort (debug artifacts).
 class PoseTiles:                   # → Poser
     file: Path
     index: int
-    geo_scores: np.ndarray         # up_axis_scores from the child's mesh: the
+    geo_scores: np.ndarray | None  # None on a second look (2026-12-22), else
+                                   # up_axis_scores from the child's mesh: the
                                    # mesh never crosses the boundary, so its
                                    # geometry evidence must — the ensemble is
                                    # combine_up(geo, sig) and the Poser holds
                                    # no mesh (found writing interfaces.md; the
                                    # roundtrip spike's child already sent it)
-    tiles: list[list[np.ndarray]]  # [candidate][azimuth] — the grid, not a
+    tiles: dict[int, list[np.ndarray]]
+                                   # UP_CANDIDATES index → its azimuths, not a
                                    # flat list (D7): the ensemble reshapes by
-                                   # candidate, and n_az just changed 4 → 2
+                                   # candidate. Keyed since 2026-12-22, when a
+                                   # render stopped always covering all six;
+                                   # empty when geometry decided alone
     force_escalate: bool = False   # echoed back from the PoseRenderTask that
                                    # caused this render; the child decides
                                    # nothing with it
@@ -167,7 +175,7 @@ class Rendered:                    # → Done: the needs_embed=False ack. The
                                    # backlog (J1/J2/J4)
 ```
 
-The arbiter path needs the six first-column tiles as PIL Images for
+The arbiter path needs all six ups' first-azimuth tiles as PIL Images for
 `pose.make_contact_sheet`: **the Poser converts** with
 `Image.fromarray` at sheet-build time — arrays are what cross the boundary.
 
@@ -185,7 +193,8 @@ class EmbedTilesRequest:           # Poser → Embedder
 class TileEmbeds:                  # Embedder → Poser (back-edge)
     file: Path
     index: int
-    embeds: torch.Tensor           # on device; the Poser pulls it off the GPU
+    embeds: torch.Tensor           # on the host, filled once its Launched
+                                   # has been waited on
 ```
 
 ### Into `Done` — D5
@@ -206,8 +215,7 @@ class Embedded:                    # Embedder → Done: fresh embeddings to scor
     file: Path
     index: int
     pose: Pose
-    embeds: torch.Tensor           # stays on device: Done's scoring matmul
-                                   # against the text embeddings runs on the GPU
+    embeds: torch.Tensor           # on the host, as TileEmbeds'
 
 @dataclass(frozen=True)
 class Failure:                     # any stage → Done; becomes a RENDER_ERROR row
@@ -227,18 +235,13 @@ startup, read-only thereafter) and does the scoring — `pool_sims`, top-3,
 
 **The Embedder always returns `torch.Tensor`.** An earlier revision typed the
 two messages by consumer (`TileEmbeds` as numpy, `Embedded` as tensor); the
-uniform contract won: the Embedder returns what it computes, and conversion
-is the consumer's business. `Done` keeps the tensor on device for its
-`img_embeds @ text_embeds.T`; the **Poser** does the one
-`.float().cpu().numpy()` before handing tiles to the ensemble math. The torch
-import that requires lives in `src/poser.py` — `src/pose.py` itself stays
-torch-free, receiving plain arrays as it always has (siblings once the
-refactor moves it; the no-torch rule was never about the directory). Both
-messages live entirely in the parent process, so nothing here is ever
-pickled and transport plays no part in the choice. Nor is "on device" a
-residency claim for `Done` (R5): it still lands on numpy for
-`front_view_index` and the `.npy` cache write — the tensor stays put for the
-scoring matmul, not forever.
+uniform contract won. Since two forwards run at once it is a float32 tensor
+**on the host**, `text_embeds` included: the copy has to be queued behind its
+own forward at launch (interfaces.md §Embedder), so there is no device tensor
+left to hand on, and `Done`'s `img_embeds @ text_embeds.T` is a few views by a
+category list. `src/pose.py` stays torch-free, receiving plain arrays as it
+always has. Both messages live entirely in the parent process, so nothing here
+is ever pickled and transport plays no part in the choice.
 
 `Failure` is load-bearing, not a convenience: the Supervisor's
 `admitted − retired` counter only reaches zero if errors *retire* files
@@ -289,6 +292,8 @@ class RenderConfig:                # handed whole to the child at spawn — it
     render_format: str
     budget_bytes: int
     collection_root: Path
+    tile_recipe: TileRecipe | None = None   # None sweeps all six ups; the
+                                   # Poser is built with the same one
 
 @dataclass
 class CacheContext:                # route()'s read-only world: the pose store
@@ -318,8 +323,13 @@ it with a plain function call:
 @dataclass
 class LoadedMesh:
     file: Path
-    mesh: o3d.geometry.TriangleMesh
-    nbytes: int                    # feeds ResidentMesh accounting
+    tris: np.ndarray               # (n, 3, 3) float32, three corners a triangle
+    nbytes: int                    # feeds ResidentMesh accounting: these arrays,
+                                   # not the upload, which is larger (twice as
+                                   # many bytes through our Filament module) and
+                                   # is gone once `views` has run
+    normals: np.ndarray | None     # one a corner; None when every corner takes
+                                   # its own triangle's, which a binary STL's do
 
 # loader.get(file) -> LoadedMesh   (prefetch, if any, hidden behind it)
 # renderer consumes LoadedMesh and owns upload, framing, residency
@@ -695,24 +705,22 @@ hit. What got cheap is only the parse (11–66 ms, numpy parser). The reason the
 structure can still be small is the access pattern, not the miss price: the
 only revisit in a run is the pose → embed round trip, it exists only on cold
 runs (a cached pose sends the file through in one pass), and the roundtrip
-spike resolved it to three resident meshes at 88% busy.
+spike resolved it to three resident meshes at 88% busy. (`WINDOW` is six since
+the parent holds `AHEAD` forwards itself; see the 2026-12-22 learnings entry.)
 
 ```python
 @dataclass
 class ResidentMesh:
-    mesh: o3d.geometry.TriangleMesh  # the host-side original, NEVER mutated —
-                                   # retaining it is what a residency hit
-                                   # saves (the parse+load); views() rotates
-                                   # a COPY of it (I11 resolution)
-    center: np.ndarray             # framing from _upload, kept to avoid recompute
-    radius: float
+    mesh: LoadedMesh               # host-side, NEVER mutated — retaining it
+                                   # is what saves the parse+load on a hit
+    center: np.ndarray             # of the mesh as loaded; both passes frame on it
+    radius: float                  # the pose tiles' orbit
     nbytes: int
     in_flight: bool                # awaiting a pose answer — exempt from eviction
-    uploaded: bool                 # the ORIGINAL is in the scene only if the
-                                   # pose path put it there; an embed-only
-                                   # visit uploads just its rotated copy (and
-                                   # removes it), so eviction must know
-                                   # whether there is scene geometry to drop
+    uploaded: bool                 # in the scene: from the first pass that
+                                   # shows it until views() consumes it, so
+                                   # eviction must know whether there is scene
+                                   # geometry to drop
 
 resident: OrderedDict[str, ResidentMesh]   # keyed by scene name
 budget_bytes: int
@@ -723,7 +731,8 @@ until under `budget_bytes`, matching the proposal's rule (an earlier draft
 said FIFO, which with a round trip in flight can drop exactly the mesh about
 to come back). `in_flight` entries are never evicted, which makes
 `budget_bytes` a *soft* bound: the hard worst case is the admission window ×
-the heaviest mesh (~450 MB at 3 × 150 MB) — this is the proposal's
+the heaviest mesh (5.0 GB of child RSS and 3.8 GB of GTT over twelve files of
+102 to 221 MB, 2026-12-22) — this is the proposal's
 residency-depth-follows-the-admission-window link, restored (D14).
 
 `in_flight` has **two** clears, and both are required (interfaces pass 3
@@ -736,17 +745,14 @@ memory is tight). Without `Release`, those meshes are exempt from eviction
 for the process lifetime and `budget_bytes` cannot reclaim them.
 
 I11 is resolved against the camera rule (2026-08-17; the learnings entry
-"camera rotation and the world-fixed fill" has the numbers): `views()`
-rotates a copy of the resident mesh, uploads it for the visit, and removes
-it after — byte-identical to `mesh.rotate` across the full view set,
-which the camera path is not (the IBL fill is world-fixed and cannot be
-rotated in this Open3D build). What residency saves is the parse+load;
-the revisit pays the ~275 ms copy re-upload — which is the design the
-roundtrip spike actually measured (it rotated held meshes), so the 1.11×
-number carries over unchanged. A warm-pose file can therefore be resident
-with no scene geometry at all (`uploaded=False`): the pose path is the
-only thing that uploads the original, and `pose_tiles` keeps its
-camera-carried rotation (production parity; one upload, twelve tiles).
+"camera rotation and the world-fixed fill" has the numbers): the IBL fill is
+world-fixed and cannot be rotated in this Open3D build, so `views()` turns the
+geometry. Until 2026-12-22 it did that by rotating and uploading a copy; it now
+sets the scene transform of the geometry already there, so a residency hit
+saves the upload as well as the parse. `views()` removes the geometry when it
+is done, because the pipeline does not visit a file again after its views. A
+warm-pose file has no pose pass, and `views()` uploads it. `pose_tiles` keeps
+its camera-carried rotation (production parity; one upload, twelve tiles).
 
 ## Queues
 

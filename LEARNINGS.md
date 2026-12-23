@@ -67,9 +67,8 @@ notes at the bottom are amended in place. Open work is tracked separately in
   — the refactor's "rotate into the camera, never the mesh" rule measured and
   reversed (I11): the ambient fill is a world-fixed environment map, so a
   rotated rig lights the model differently — 75/255 on half the pixels under
-  the production config. `views` rotates a copy instead; the caches stay valid,
-  residency keeps the parse and pays the ~275 ms upload, and the roundtrip
-  spike's 1.11× was always measured on this design.
+  the production config. `views` turned a copy instead, at a ~275 ms upload that
+  2026-12-22 removed; the caches stay valid, and the roundtrip spike's 1.11× was always measured on this design.
 
 - [2026-08-18 — old against new: the refactor's parity run](docs/learnings/2026-08-18-old-against-new-parity.md)
   — the branch measured against `main` on real runs: every cache key, pose,
@@ -381,6 +380,96 @@ notes at the bottom are amended in place. Open work is tracked separately in
   27/27 triaged parts at 17% false alarms, and Jev 25/27 at 13% with a 0.35
   cutoff; Jev's ambiguity answer needs 0.60–0.75, not 0.5. Confidence sd per
   model is 0.022, and 19 of 219 answers change over ten runs.
+
+- [Preprocessing by lookup table](docs/learnings/2026-12-22-preprocessing-by-lookup-table.md)
+  — scratch caches, arbiter off, local NVMe, `performance`. At native size the SigLIP
+  processor is a function of one byte, so `embedder.Preprocessor` looks it up
+  on the 4060: **1.07× end to end** on `sample60`, 1.06× on `lib120`, and every
+  vector byte-identical, `--compile` included. Two traps for the next A/B:
+  `--compile` does not reproduce itself across processes, and a faster parent
+  changes the child's draw order, so Filament's pixels move on their own.
+
+- [One upload and an exact fit](docs/learnings/2026-12-22-one-upload-and-an-exact-fit.md)
+  — `sample60`, `lib120` and the renderer pilot, local NVMe, against
+  embed-cache512. `views` turns the pose pass's upload instead of making a
+  second one, and fits over every vertex. **Render child 676 → 380 ms/model**
+  (`sample60`, performance), nothing end to end while the 4060 binds, and
+  1.52× with a small tower standing in for a cheap parent. Vectors move by
+  about what main moves them on its own, pilot nDCG@20 0.8793 against 0.8785
+  re-rendered and 0.8801 stored, labels 185/201 against 186 (one tie), so **no cache version bump**. Open3D's default
+  far plane remembers earlier meshes and drops cast shadows; a fixed one stops
+  that but **does not lower the reverse-order floor**, mostly dither stepped once
+  per frame. The first frame of a process also leaves a mark on the shadows, so
+  turning post-processing off is not enough to make renders repeatable.
+
+- [Keeping both sides fed](docs/learnings/2026-12-22-keeping-both-sides-fed.md)
+  — scratch caches, local STLs on NVMe, arbiter off. **Cold indexing 1.31x
+  (60 files, 1.39 to 1.06 s/model) and 1.26-1.30x (110 files) from scheduling
+  alone**: a drain that waits once and goes back to admission, `WINDOW` 6, and
+  two SigLIP forwards in flight (1.13x of it). Less where meshes are heavy and the
+  render child is the limit. Files retire a window at a time,
+  so a speed read over a fraction of a cohort is wrong by up to 5%. What a dead
+  child and a Ctrl-C do with forwards running, the memory six pinned meshes
+  cost, and why a child that stops mid-message used to hang the parent. `Done`
+  scores in fp32 on the CPU, `--instrument` gained
+  `gpu-wait`, and `pose-embed` no longer includes the forward.
+
+- [Only tile the ups that can win](docs/learnings/2026-12-22-only-tile-the-ups-that-can-win.md)
+  — whole-checkout runs into scratch caches, internal NVMe, `performance`
+  profile, arbiter off. **A cold index runs 1.72× faster on sample60 and 1.57×
+  on lib120**: geometry decides alone when it leads clearly, otherwise +Z, +Y
+  and what geometry argues for get one tile at 384 px, and the rest only when
+  that vote is unsure. 190/201 on the poolable labels against main's 185
+  (+6 −1, p = 0.13, constants chosen on the same rows; 190 against 187 on a
+  second draw of the renders), rare axes 3/5 on both.
+  **Off the labels it is a tie**: a blind look at 78 moved picks went 20–20,
+  with 37 parts that have no upright. nDCG@20 unchanged.
+  Fewer models fall under the gate (17 against 37), but 6 wrong picks sit above
+  it against 4. Existing v4 poses stay answered. Margins no longer repeat
+  exactly between runs, and 2 of 110 near-tied picks flipped.
+
+- [Views through the 384 px tower](docs/learnings/2026-12-23-views-through-the-384-tower.md)
+  — `--model google/siglip2-so400m-patch16-512+p16-384-h1` embeds views with
+  the cheaper checkpoint and maps them into the 512 space with a linear head.
+  Views 478 to 215 ms per model; **1.14x end to end on `lib120`, 1.20x on
+  `sample60`, and 1.17x and 1.16x under `--compile`, as embed-cache512 runs**
+  (internal NVMe, `balanced`, arbiter off). Against embed-cache512
+  search is level within noise (pilot nDCG@20 0.872 against 0.881, a fresh
+  render 0.879), and old and new vectors can share a cache: text search shows no
+  bias, `/similar` finds new models from new ones about a tenth too often there, and
+  from old ones 13% too rarely on embed-cache-test. **The best held-out cosine gave
+  a worse head for mixing**: a regression's vectors are too alike and crowd
+  `/similar`, until the offset is shifted to match the target's mean length on
+  held-out models. The front view changes for 30%.
+
+- [Our own Filament module](docs/learnings/2026-12-22-our-own-filament-module.md)
+  — no cache read; `sample60`, `lib120` and the 602-file local library, 8 views
+  at 512 px. **The render child goes from 917 to 257 ms a model under load**
+  (`lib120`, balanced, one run each, stacked on the one-upload change), the whole
+  run only 1.11x because the 4060 binds, and 1.27x once merged with the changes
+  that speed the parent up. Views differ from Open3D's by a median
+  1.8e-06, against 6.8e-04 for the same renderer in another order; geometry
+  scores are bit-identical on 602/602. Why order matters: Filament's dithering
+  draws from one generator per engine, once a frame.
+
+- [Skipping blank patches](docs/learnings/2026-12-23-skipping-blank-patches.md)
+  — `+p16-384-k352-h1` runs the same 384 px tower on at least 352 of 576 patches,
+  with a head refitted on that: every patch that shows the mesh, then blank ones
+  at the positions where the tower parks global state. View forward 210 to 128 ms
+  per model; **1.08x end to end over `+p16-384-h1` on `sample60`, 1.03x on
+  `lib120`** (internal NVMe, `balanced`, arbiter off), but slower than it with
+  `--compile` under about 130 to 190 new models, for a longer compile. Against
+  embed-cache512, search and mixing are level with `+p16-384-h1` within noise
+  (pilot nDCG@20 0.867 against 0.872). **A fixed number of blanks costs the thin models most;
+  a floor on the patches kept in all gives it back.**
+
+- [Seven indexing changes together](docs/learnings/2026-12-23-the-index-5x-stack.md)
+  — `lib120`, internal NVMe, `balanced`, arbiter off, cold scratch caches. **The
+  whole stack indexes 6.2–6.6x faster than 9f63610 with `+p16-384-k352-h1`, and
+  4.7–4.9x with `+p16-384-h1`**; a short `--compile` run gains 4.6x, because the
+  compile costs 11 s each time. Labels 190/201 against 185, pilot nDCG@20 0.856
+  against 0.867 (0.867 against 0.875 with unjudged results dropped), from twelve
+  queries a vision model judged and no person did.
 
 ## Evergreen notes
 

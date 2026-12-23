@@ -123,8 +123,7 @@ def as_loaded(mesh, file="<mesh>") -> LoadedMesh:
     """
     if isinstance(mesh, LoadedMesh):
         return mesh
-    return LoadedMesh(file=Path(file), mesh=mesh,
-                      nbytes=loader.mesh_nbytes(mesh))
+    return loader.from_open3d(mesh, file)
 
 
 def index() -> int:
@@ -157,7 +156,7 @@ def pose_sheet_tiles(r: Renderer, mesh) -> list[np.ndarray]:
 def views(r: Renderer, mesh, up, index=None) -> list[np.ndarray]:
     """The classification views for one resolved up — `Renderer.views`.
 
-    `r.cfg.views` azimuths per elevation off a **rotated copy** of the mesh,
+    `r.cfg.views` azimuths per elevation with the **geometry turned**,
     never the camera (I11 — the ambient fill is a world-fixed environment map,
     see eval/views_camera_rotation.py). `up` is a candidate up vector, not an
     index.
@@ -188,8 +187,8 @@ def embed(e: Embedder, images, batch=0) -> np.ndarray:
     """Row-normalised embeddings as float32 numpy — `Embedder.embed_images`.
 
     The Embedder returns a device tensor because that is what production's
-    consumers want (Done scores against it on the GPU). Every harness here
-    scores in numpy instead, so the `.float().cpu().numpy()` lands once, here.
+    consumers want (`Launched` queues the host copy behind the forward). Every
+    harness here scores in numpy, so the `.float().cpu().numpy()` lands once, here.
     `tests/test_embedder.py` pins this against `embed_tiles`/`embed_views` —
     that assertion is what makes "the harnesses measure the production forward
     pass" a checked claim rather than a comment.

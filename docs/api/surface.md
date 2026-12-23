@@ -122,6 +122,12 @@ loaded-at timestamp, **`text_budget`** — and **`collection_root`**, which the 
 to decide whether a path the user is browsing is even addressable here before
 it offers a semantic-search affordance over it.
 
+**`model` is the name the last classify run used, and may carry a view recipe**
+(`google/siglip2-so400m-patch16-512+p16-384-h1`). The part before the `+` is
+the checkpoint that embeds the query. The index may hold vectors written under
+either name; they share one space, so it says nothing about any single hit.
+Compare it as an opaque string.
+
 **`ready` (bool) is required, and the server must answer before it is true.**
 SigLIP takes real seconds to load. If the process binds the port only after
 the model is resident, a probe cannot tell warming from not-running, and the

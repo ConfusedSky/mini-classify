@@ -67,7 +67,7 @@ from common import AX, OUT, collection_root, load_labels   # puts REPO on sys.pa
 
 import rig
 from src import pose
-from src.loader import load_mesh
+from src import loader as src_loader
 
 PX = int(sys.argv[1]) if len(sys.argv) > 1 else 384
 MID = "google/siglip2-so400m-patch14-384"
@@ -79,14 +79,12 @@ ARGS = SimpleNamespace(up_margin=pose.MARGIN_THRESHOLD)
 
 
 def old_reader(path):
-    """What load_mesh did before the swap."""
-    m = o3d.io.read_triangle_mesh(str(path))
-    m.compute_vertex_normals()
-    return m
+    """What the loader did before the swap."""
+    return src_loader.from_open3d(o3d.io.read_triangle_mesh(str(path)), path)
 
 
-MODES = (("A/A", (load_mesh, load_mesh)),    # control: nothing changed
-         ("A/B", (old_reader, load_mesh)))   # the loader, and nothing else
+MODES = (("A/A", (src_loader.get, src_loader.get)),    # control: nothing changed
+         ("A/B", (old_reader, src_loader.get)))   # the loader, and nothing else
 
 
 def current_root():
@@ -124,7 +122,7 @@ def resolve(loader, path, renderer, score_upright):
     same number the second call used to re-derive.
     """
     mesh = loader(path)
-    geo_scores = pose.up_axis_scores(mesh)
+    geo_scores = pose.up_axis_scores(mesh.tris)
     geo_idx, _ratio, _best = pose.rank_up_scores(geo_scores)
     grid = rig.pose_tiles(renderer, mesh)
     flat = [im for row in grid for im in row]

@@ -5,6 +5,7 @@ orchestrates; this module never imports classify_stls (no rendering / model
 code here) — the scorers here take embeddings as arguments and never load a
 model."""
 import base64
+import functools
 import io
 import json
 import os
@@ -25,6 +26,7 @@ UP_CANDIDATES = [np.array(u, dtype=float) for u in
 
 ABS_SCORE_FLOOR = 0.02  # best flat-base score below this = "no print base found"
 SAMPLE_SEED = 0
+AREA_CHUNK = 16_384     # triangles at a time in `_twice_areas`, to stay in cache
 
 # Escalate to the VLM when the *ensemble* is unsure, not when geometry is.
 # 0.45 was picked on the `orig` set and read on the holdout (21/21 there, 43/44
@@ -35,6 +37,9 @@ SAMPLE_SEED = 0
 # lower than cached (the n_az 4->2 compression). Latent while production
 # runs --pose-vlm off, but whoever enables the arbiter cold should budget
 # ~1227 paid calls, not ~560.
+# Also when a pruned vote (`TileRecipe`) goes back for the ups it left out, so
+# moving it moves picks and not only calls. `--up-margin` can move one only with
+# an arbiter on, by sending a sure first vote for the sheet's other tiles.
 MARGIN_THRESHOLD = 0.45
 
 # How hard geometry's vote is attenuated when it found no print base. min-max
@@ -45,11 +50,56 @@ MARGIN_THRESHOLD = 0.45
 # this fixes lands at w=0.14), which is why a hard switch behaves identically.
 GEO_FLOOR_POWER = 2
 
-# Bumped when a change makes previously cached poses wrong. Entries written by
-# an older version are dropped on load and re-resolved: v2 = the four-view
-# ensemble and the margin gate; v3 = geometry attenuated by its base evidence;
-# v4 = the arbiter's contact sheet doubled to 512 px with scaled numerals.
-POSE_CACHE_VERSION = 4
+
+@dataclass(frozen=True)
+class TileRecipe:
+    """How a calibrated tower reads pose tiles: which ups get one, how many
+    azimuths, the size the tower sees, and what its scores are worth."""
+    px: int                 # tiles are resized to this for the image tower
+    azimuths: int
+    siglip_range: float     # median spread of the six upright scores, which is
+                            # what one full SigLIP vote is worth. A constant and
+                            # not each model's own min-max: over two candidates
+                            # min-max is always 0 and 1, a full-strength vote
+                            # however small the gap
+
+
+_TILE_RECIPES = {
+    ("google/siglip2-so400m-patch16-512", 512):
+        TileRecipe(px=384, azimuths=1, siglip_range=0.0361),
+}
+
+
+def tile_recipe(model, render_size):
+    """The pruned recipe for this tower and tile size, or None to sweep all six
+    ups. None is the answer for every uncalibrated pair: `siglip_range` belongs
+    to one tower reading one kind of pixel, and the wrong one silently rescales
+    SigLIP's vote. What follows a "+" in the name says how views are embedded;
+    tiles are read by the checkpoint before it."""
+    return _TILE_RECIPES.get((model.partition("+")[0], render_size))
+
+
+# Under a recipe, geometry answers alone when it leads by this much.
+GEOMETRY_DECIDES = 0.7
+# STLs are modelled Z-up or Y-up. The other four ups get a tile when geometry
+# gives them this much of its vote, or when the first vote ends up unsure.
+LIKELY_UPS = (0, 2)
+GEOMETRY_ARGUES = 0.5
+# 0.2 x log of each up's share of embed-cache512's resolved poses, labelled
+# models left out, relative to the commonest. An unlikely up starts almost a
+# whole MARGIN_THRESHOLD behind, and the recipe's gain on the labels rests on it.
+AXIS_PRIOR = 0.2 * np.log(np.array([.35, .044, .338, .085, .094, .089]) / .35)
+
+# Bumped when a change makes cached poses differ from fresh ones: v2 = the
+# four-view ensemble and the margin gate; v3 = geometry attenuated by its base
+# evidence; v4 = the arbiter's contact sheet doubled to 512 px with scaled
+# numerals; v5 = only the ups that can win get a tile (`TileRecipe`).
+POSE_CACHE_VERSION = 5
+# Versions the loader still reads as answered; the rest are dropped and
+# re-resolved. v4 stays because v5 is a cheaper route to an answer that is no
+# worse, not a correction, and dropping v4 would throw away every paid arbiter
+# judgment it holds (docs/cache-rebuild.md §9).
+READABLE_POSE_VERSIONS = (4, POSE_CACHE_VERSION)
 
 
 @dataclass(frozen=True)
@@ -170,28 +220,63 @@ class Pose:
         return d
 
 
-def up_axis_scores(mesh, n_samples=4000):
+@functools.lru_cache
+def _sample_draws(n_points, per_point):
+    """Uniform doubles in [0, 1), (n_points, per_point), off SAMPLE_SEED.
+
+    Open3D's stream, so that `up_axis_scores` samples the points its
+    `sample_points_uniformly` would: an mt19937, two 32-bit words to a double,
+    the low word first (libstdc++'s `generate_canonical`)."""
+    words = np.frombuffer(
+        np.random.RandomState(SAMPLE_SEED).bytes(8 * n_points * per_point), "<u4")
+    low, high = words.reshape(-1, 2).T.astype(np.float64)
+    return ((low + high * 2.0 ** 32) / 2.0 ** 64).reshape(n_points, per_point)
+
+
+def _twice_areas(tris):
+    """Twice each triangle's area. Written out rather than `np.cross`, which
+    takes several times as long, and summed in the order Eigen sums, so that
+    the last bit agrees with Open3D's."""
+    out = []
+    for i in range(0, len(tris), AREA_CHUNK):
+        a, b, c = tris[i:i + AREA_CHUNK].astype(np.float64).transpose(1, 2, 0)
+        (px, py, pz), (qx, qy, qz) = a - b, a - c
+        x, y, z = py * qz - pz * qy, pz * qx - px * qz, px * qy - py * qx
+        out.append(np.sqrt(x * x + (y * y + z * z)))
+    return np.concatenate(out)
+
+
+def up_axis_scores(tris, n_samples=4000):
     """Flat print-base evidence per candidate up: the fraction of sampled
     surface that is both in the bottom 2% height slab and facing down.
+    `tris` is (n, 3, 3), three corners a triangle.
 
     Seeded, because the winner can rest on ~30 of the 4000 points and an
     unseeded draw moves picks between runs on identical input — which would
-    make the pose cache irreproducible and the ensemble below unstable."""
-    # The only open3d in this module, and the reason it is deferred: importing
-    # it at module scope charged 2596 modules to everything that imports
-    # `pose`, including the read-only tools that only want the cache functions
-    # — `embed_store` -> `cluster_models` paid for a rendering library to load
-    # `.npy` files. Deferring an import usually just moves the cost to the
-    # caller (see `DEFAULT_MODEL`, which had to move rather than defer); it is
-    # genuinely free *here* because every caller of this function passes a
-    # mesh, and you cannot hold an Open3D mesh without having imported open3d.
-    # The argument type already implies the import.
-    import open3d as o3d
+    make the pose cache irreproducible and the ensemble below unstable.
 
-    o3d.utility.random.seed(SAMPLE_SEED)
-    pcd = mesh.sample_points_uniformly(n_samples, use_triangle_normal=True)
-    pts = np.asarray(pcd.points)
-    normals = np.asarray(pcd.normals)
+    The points are the ones Open3D's sampler draws at that seed, found without
+    building an Open3D mesh: every score in an existing pose cache came from
+    them, and other points would be a `POSE_CACHE_VERSION` bump."""
+    if len(tris) == 1:                  # nothing to choose, and no draw spent
+        r1, r2 = _sample_draws(n_samples, 2).T
+        picked = np.zeros(n_samples, dtype=int)
+    else:
+        r1, r2, pick = _sample_draws(n_samples, 3).T
+        # A mesh with no area or a non-finite corner gives NaN throughout, and
+        # then the first triangle every time, as it does in Open3D.
+        with np.errstate(invalid="ignore", over="ignore"):
+            share = _twice_areas(tris) * 0.5
+            upto = np.cumsum(share / np.cumsum(share)[-1])
+        upto[-1] = 1.0
+        picked = np.searchsorted(upto, pick)
+    a, b, c = tris[picked].astype(np.float64).transpose(1, 0, 2)
+    root = np.sqrt(r1)[:, None]
+    r2 = r2[:, None]
+    pts = (1 - root) * a + root * (1 - r2) * b + root * r2 * c
+    normals = np.cross(b - a, c - a)
+    length = np.linalg.norm(normals, axis=1, keepdims=True)
+    normals = np.divide(normals, length, out=np.zeros_like(normals), where=length > 0)
     scores = []
     for up in UP_CANDIDATES:
         h = pts @ up
@@ -213,9 +298,9 @@ def rank_up_scores(scores):
     return int(order[0]), (runner / best if best > 0 else 1.0), best
 
 
-def detect_up_axis(mesh, n_samples=4000):
+def detect_up_axis(tris, n_samples=4000):
     """Geometry-only up axis. Returns (up, ratio, best_score)."""
-    idx, ratio, best = rank_up_scores(up_axis_scores(mesh, n_samples))
+    idx, ratio, best = rank_up_scores(up_axis_scores(tris, n_samples))
     return UP_CANDIDATES[idx], ratio, best
 
 
@@ -262,10 +347,10 @@ def _readable(entry):
 
     * a `dict` — `pose_is_sufficient`'s `entry["source"]` and every `.get`
       call in both functions;
-    * `v == POSE_CACHE_VERSION` — `from_cache` reads `d["v"]` with no
-      default, and a pose decided under a different ensemble or escalation
-      gate is not the pose this version would produce anyway (the original
-      reason to drop, `load_pose_cache` below);
+    * `v` one of `READABLE_POSE_VERSIONS` — `from_cache` reads `d["v"]` with
+      no default, and a pose decided under an ensemble or escalation gate
+      this version corrected should not stand (the original reason to drop,
+      `load_pose_cache` below);
     * `source` a `str` — `pose_is_sufficient` subscripts `entry["source"]`
       before any `.get`, so an entry without one raises inside *sufficiency*,
       not in `from_cache`: the check meant to protect the constructor is the
@@ -318,7 +403,7 @@ def _readable(entry):
     driver's J3 boundary converts) in every run, never healed."""
     if not isinstance(entry, dict):
         return False
-    if entry.get("v") != POSE_CACHE_VERSION:
+    if entry.get("v") not in READABLE_POSE_VERSIONS:
         return False
     if not isinstance(entry.get("source"), str):
         return False
@@ -341,12 +426,12 @@ def _readable(entry):
 
 
 def load_pose_cache(cache_dir):
-    """Cached poses, minus any written by an older POSE_CACHE_VERSION.
+    """Cached poses, minus any whose version is not in READABLE_POSE_VERSIONS.
 
-    Stale entries are dropped rather than migrated: a pose decided under a
-    different ensemble or a different escalation gate is not the pose this
-    version would produce, and silently trusting it would mean the collection
-    disagrees with every measurement made against it."""
+    Stale entries are dropped rather than migrated: a pose decided under an
+    ensemble or an escalation gate that a later version corrected is not one
+    to trust silently, because the collection would disagree with every
+    measurement made against it."""
     if not cache_dir:
         return {}
     p = Path(cache_dir) / "pose-cache.json"
@@ -376,7 +461,7 @@ def load_pose_cache(cache_dir):
     fresh = {k: v for k, v in raw.items() if _readable(v)}
     if len(fresh) < len(raw):
         print(f"pose cache: {len(raw) - len(fresh)} of {len(raw)} entries predate "
-              f"v{POSE_CACHE_VERSION} or carry a shape this code cannot process, "
+              f"v{READABLE_POSE_VERSIONS[0]} or carry a shape this code cannot process, "
               f"and will be re-resolved")
     return fresh
 
@@ -743,6 +828,36 @@ def combine_up(geo_scores, siglip_scores):
     combined = geo_weight(geo_scores) * _unit(geo_scores) + _unit(siglip_scores)
     top = np.sort(combined)[::-1]
     return int(np.argmax(combined)), float(top[0] - top[1])
+
+
+def geometry_lead(geo_scores):
+    """How far geometry's best up leads its runner-up, as a share of the best
+    and attenuated like its vote. The lead it would have inside `combine_up`
+    when some up scores zero, and less than that when none does."""
+    return geo_weight(geo_scores) * (1.0 - rank_up_scores(geo_scores)[1])
+
+
+def tile_candidates(geo_scores):
+    """Indices into UP_CANDIDATES worth a tile on the first look: none when
+    geometry decides alone, else the two modelling conventions plus any up
+    geometry argues for."""
+    if geometry_lead(geo_scores) >= GEOMETRY_DECIDES:
+        return ()
+    vote = geo_weight(geo_scores) * _unit(np.asarray(geo_scores))
+    return tuple(i for i in range(len(UP_CANDIDATES))
+                 if i in LIKELY_UPS or vote[i] >= GEOMETRY_ARGUES)
+
+
+def combine_tiled(geo_scores, siglip_scores, siglip_range):
+    """`combine_up` over only the ups that were tiled: `siglip_scores` maps
+    each one's index to its upright score. See `TileRecipe.siglip_range` for
+    why SigLIP is not min-maxed here."""
+    ups = sorted(siglip_scores)
+    sig = np.array([siglip_scores[i] for i in ups])
+    votes = (geo_weight(geo_scores) * _unit(np.asarray(geo_scores))[ups]
+             + (sig - sig.min()) / siglip_range + AXIS_PRIOR[ups])
+    top = np.sort(votes)[::-1]
+    return ups[int(np.argmax(votes))], float(top[0] - top[1])
 
 
 OLLAMA_URL = "http://localhost:11434"

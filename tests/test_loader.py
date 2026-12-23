@@ -5,6 +5,7 @@ import struct
 from pathlib import Path
 
 import numpy as np
+import open3d as o3d
 import pytest
 
 from src import loader
@@ -26,19 +27,34 @@ def test_get_returns_a_loaded_mesh(tmp_path):
     lm = loader.get(binary(tmp_path / "a.stl", 4))
     assert isinstance(lm, loader.LoadedMesh)
     assert lm.file == tmp_path / "a.stl"
-    assert len(lm.mesh.triangles) == 4
-    assert lm.mesh.has_vertex_normals()      # computed, ready to render
+    assert lm.tris.shape == (4, 3, 3) and lm.tris.dtype == np.float32
+    assert lm.normals is None                # flat: the renderer has them
 
 
-def test_nbytes_matches_open3ds_representation(tmp_path):
+def test_nbytes_is_what_the_mesh_holds(tmp_path):
     lm = loader.get(binary(tmp_path / "a.stl", 4))
-    # triangle soup: 12 verts * 3 float64 + 12 vertex normals * 3 float64
-    # + 4 triangle normals * 3 float64 + 4 triangles * 3 int32
-    assert lm.nbytes == 12 * 24 + 12 * 24 + 4 * 24 + 4 * 12
-    assert lm.nbytes == (np.asarray(lm.mesh.vertices).nbytes
-                         + np.asarray(lm.mesh.vertex_normals).nbytes
-                         + np.asarray(lm.mesh.triangle_normals).nbytes
-                         + np.asarray(lm.mesh.triangles).nbytes)
+    assert lm.nbytes == lm.tris.nbytes == 4 * 36
+    assert lm.tris.base is None              # not a view that keeps the file
+
+
+def test_an_ascii_stl_loads_through_open3d(tmp_path):
+    """Its reader welds corners, so the normals it gives are smooth and have to
+    come along. Here two triangles share an edge at a right angle."""
+    facets = [((0, 0, 0), (1, 0, 0), (0, 1, 0)), ((0, 0, 0), (0, 0, 1), (1, 0, 0))]
+    f = tmp_path / "ascii.stl"
+    f.write_text("solid a\n" + "".join(
+        "facet normal 0 0 0\nouter loop\n"
+        + "".join("vertex {} {} {}\n".format(*v) for v in tri)
+        + "endloop\nendfacet\n" for tri in facets) + "endsolid a\n")
+    lm = loader.get(f)
+    assert np.array_equal(lm.tris, np.array(facets, np.float32))
+    assert lm.normals.shape == lm.tris.shape
+    assert lm.nbytes == lm.tris.nbytes + lm.normals.nbytes
+    mesh = o3d.io.read_triangle_mesh(str(f))
+    mesh.compute_vertex_normals()
+    assert np.array_equal(
+        lm.normals, np.asarray(mesh.vertex_normals).astype(np.float32)[
+            np.asarray(mesh.triangles)])
 
 
 def test_get_raises_on_junk(tmp_path):
@@ -57,7 +73,7 @@ def test_get_raises_on_missing_file(tmp_path):
 
 def test_get_raises_on_empty_mesh(tmp_path):
     """A parseable container with no triangles is malformed for this
-    pipeline: ValueError('no triangles'), today's load_mesh contract."""
+    pipeline: ValueError('no triangles'), `loader.get`'s contract."""
     empty = binary(tmp_path / "e.stl", 0)
     with pytest.raises(ValueError, match="no triangles"):
         loader.get(empty)
@@ -68,11 +84,11 @@ def test_lying_header_still_trusts_the_file(tmp_path):
     fills the file exactly — the file wins. Pinned here because the loader is
     now the child's copy of that behaviour."""
     lm = loader.get(binary(tmp_path / "m.stl", 6, count=1_500_000))
-    assert len(lm.mesh.triangles) == 6
+    assert len(lm.tris) == 6
 
 
 def test_real_collection_stls_load(tmp_path):
     for name in ("bunny.stl", "torus.stl", "blocky_building.stl"):
         lm = loader.get(REPO / "test-stls" / name)
-        assert len(lm.mesh.triangles) > 0
+        assert len(lm.tris) > 0
         assert lm.nbytes > 0

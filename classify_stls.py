@@ -35,8 +35,9 @@ test_categories.py default from that file, so cache-identity flags (and the
 input directory) only have to be typed once, here.
 
 Meshes are stood upright first, from three tiers of evidence: flat print-base
-geometry with a confidence ratio, a SigLIP vote over the six up-candidate tiles
-(the two averaged, always), and a VLM arbitrating low-confidence cases
+geometry with a confidence ratio, a SigLIP vote over tiles of the ups that
+could still win (none when geometry is decisive, all six when the vote is close
+or the tower is uncalibrated), and a VLM arbitrating low-confidence cases
 (--pose-vlm). The front-facing view index is recorded per file (front_view
 column) so downstream tools can show the render that actually faces the viewer,
 and resolved poses persist in <cache-dir>/pose-cache.json.
@@ -72,7 +73,7 @@ from src.identity import render_key
 # What the render child may hold in host-side meshes before its LRU evicts
 # (RenderConfig.budget_bytes). A soft bound: in_flight meshes are never
 # evicted, so the hard worst case is the admission window x the heaviest mesh
-# (~450 MB at 3 x 150 MB — data_structures.md §residency). Not a flag: the one
+# (data_structures.md §residency has it measured). Not a flag: the one
 # knob is the admission window, and this follows it.
 RESIDENT_BUDGET_BYTES = 512 * 1024 * 1024
 
@@ -153,7 +154,7 @@ def resolve_pose_vlm(args):
     key is readable, and only then the question (`_confirm_degraded`). The
     explicit choices are unchanged in shape — `gemini` and `glm` are errors if
     unavailable, `off` is silent."""
-    from src import pose        # module-local: pose pulls open3d (docstring)
+    from src import pose        # module-local: pose pulls numpy (docstring)
     backend = args.pose_vlm
     if backend == "off":
         return None
@@ -265,7 +266,7 @@ def resolve_pose_vlm(args):
 
 
 def main():
-    # Both pull open3d/numpy (`pose` transitively, `renderer` directly), and
+    # `pose` pulls numpy and `renderer` pulls open3d, and
     # neither is wanted at module scope — see the docstring.
     from src import pose
     from src.renderer import RENDER_FORMATS
@@ -483,7 +484,8 @@ def main():
         # the four prompt banks all happen in here
         embedder = Embedder(categories, args.model,
                             compile_image_forward=args.compile,
-                            embed_batch=args.embed_batch)
+                            embed_batch=args.embed_batch,
+                            render_size=args.render_size)
     if args.compile:
         print("torch.compile on the image forward; embeddings keyed as a "
               "separate cache regime")
@@ -511,6 +513,10 @@ def main():
     done = Done(Admission(), embedder.text_embeds, ctx, tasks,
                 categories=categories, front_embeds=embedder.front_T,
                 back_embeds=embedder.back_T)
+    recipe = pose.tile_recipe(args.model, args.render_size)
+    if recipe is None and args.up_axis == "auto":
+        print(f"no pose tile recipe for {args.model} at {args.render_size} px: "
+              f"sweeping all six ups per model, which is slower")
     arbiter = Arbiter(workers=args.arbiter_workers, wrap=driver.instrumented,
                       min_interval=args.arbiter_min_interval)
     poser = Poser(embedder.up_T, embedder.down_T, arbiter, done.record_pose,
@@ -523,7 +529,8 @@ def main():
                             # copy is a unique temp name per call, unlinked
                             # after the CLI reads it (review, 2026-08-20)
                             sheet_path=(lambda f: rdir / f"{render_key(f, root)}_pose.png")
-                                       if rdir else None))
+                                       if rdir else None),
+                  recipe=recipe)
     child = driver.spawn_render_child(tasks, results, RenderConfig(
         render_size=args.render_size, views=args.views,
         elevations=tuple(args.elevations), save_renders_dir=rdir,
@@ -532,7 +539,7 @@ def main():
         # the child times its own stages under --instrument and ships the
         # totals back on EndOfInput (F-7); without this the flag reports only
         # what the parent does, which since the refactor is mostly waiting
-        instrument_path=args.instrument))
+        instrument_path=args.instrument, tile_recipe=recipe))
     # The manifest goes here: after everything that can die pre-flight — the
     # model load and the child spawn included — and before the first entry can
     # land. Both neighbouring placements have been wrong in production, on the

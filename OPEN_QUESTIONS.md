@@ -31,6 +31,10 @@ never pool `hard` into an accuracy.
   (`path + mtime + size`) cannot tell the difference. Either fix the tile size
   or adopt `patch16-512`, which is invariant across 384–2048; the fixed size is
   much the cheaper of the two.
+  **Half of this shipped**: `pose.tile_recipe` has the tower read 512 px tiles
+  at 384, so the forward is cheap and the arbiter's sheet keeps its 512 px
+  cells. The tiles are still *rendered* at `--render-size`, and the recipe holds
+  for one tower at one render size; any other falls back to the full sweep.
 - **Pose resolution is nondeterministic at gate-crossing scale, and the
   mechanism is Filament** (→ #12) (review U2, `eval/render_determinism.py`,
   `eval/compile_pose_flips.py` census). Two identical eager passes move a
@@ -55,8 +59,15 @@ never pool `hard` into an accuracy.
   of pixels), a different image, not the same image de-noised. And there is
   no finer knob: every `ColorGrading` quality × tone-mapping combination in
   Open3D's binding still dithers (all unstable, all 41–54/255 from
-  production) — Filament's dither switch is not exposed separately. What
-  remains is the adoption decision: the toggle moves margins by median
+  production) — Filament's dither switch is not exposed separately. **It is
+  within reach since 2026-12-22**: `src/filament_scene.cpp` holds the `View`, and
+  one `view.setDithering(View::Dithering::NONE)` in `open` keeps the tone
+  mapping. The cause is known too. Filament's post-processing takes one number
+  for each frame from a generator the whole engine shares, so a render depends
+  on how many frames came before it (docs/learnings/
+  2026-12-22-our-own-filament-module.md). What
+  remains is the adoption decision, whose numbers below are for the blunt
+  toggle: the toggle moves margins by median
   1.3e-01 / max 3.5e-01 on these models — every pixel, embedding and margin
   changes — so
   adopting it is a `POSE_CACHE_VERSION` **and** `EMBED_CACHE_VERSION` bump
@@ -65,10 +76,6 @@ never pool `hard` into an accuracy.
   off (`gold_upright`, `tile_count`) since every recorded number was
   measured with it on. Until adopted, margin-adjacent analyses must quote
   the 2.7e-02 floor.
-- **Upload the mesh once in `render_up_candidate_tiles`.** It builds six
-  rotated copies and re-uploads each; the cost is geometry upload, not pixels
-  (3.74 s at 2048 px vs 3.33 s at 384 px on 1.8M triangles). Move the camera
-  instead.
 
 ## Open questions — genuinely unknown
 
@@ -212,7 +219,13 @@ never pool `hard` into an accuracy.
   project has solved.
 - **Would a much *smaller* tower do for the pose ensemble?** (→ #19) The backbone work
   above asks whether a bigger tower helps. Pose is the place to ask the
-  opposite, and it is still the most expensive thing in a cold run. Re-measured
+  opposite. **Worth little now**: only the ups that can win get a tile, one
+  azimuth, read at 384 px, and `pose-embed` fell from 681 to 40 ms/model on
+  sample60 ([only tile the ups that can win](docs/learnings/2026-12-22-only-tile-the-ups-that-can-win.md)).
+  A smaller tower could save only that remainder. It would matter again for a
+  tower with no `pose.tile_recipe`, which still pays for the full sweep. What
+  follows is the case as it stood before. ~~It is still the most expensive thing
+  in a cold run.~~ Re-measured
   2026-10-22 (STLLibrary sample of 40 from the `embed-cache512` walk, 8 views,
   `siglip2-so400m-patch16-512`, scratch cache): `pose-embed` is **676 ms/model,
   35% of wall** — the largest stage on the parent, and 1.5× the 8-view forward
@@ -220,7 +233,8 @@ never pool `hard` into an accuracy.
   `UP_TILE_AZIMUTHS = 2`) on a 1.1B-param tower, the same one used for
   fine-grained category probes. Until 2026-10-22 the instrument reported only
   the async launch (~130 ms) for this stage, so `--instrument` tables between
-  the actor refactor and that date understate it ~5×. ~~1176 ms/model, 29.3% of
+  the actor refactor and that date understate it ~5×; since 2026-12-22 the
+  forward is in `gpu-wait`, shared with the views'. ~~1176 ms/model, 29.3% of
   wall~~ was the 2026-08-13 figure at 24 tiles on `patch14-384`. See LEARNINGS,
   "What posing costs, re-measured".
 
@@ -243,8 +257,28 @@ never pool `hard` into an accuracy.
   now **measured** (`eval/tile_count.py`, LEARNINGS 2026-08-13): halving
   `UP_TILE_AZIMUTHS` to 2 flips zero ensemble picks on all 49 labels and costs
   one extra escalation (8 → 9 of 49), for half of `pose-embed` — see the
-  ready-to-do entry. n_az=1 breaks three models and doubles the calls. The
-  backbone half of this question stays open.
+  ready-to-do entry. n_az=1 breaks three models and doubles the calls — under
+  the min-max vote over all six ups. The pruned vote uses one azimuth and still
+  scores above the sweep on the 201 poolable labels, but one of those three,
+  `32mm_Gate_L`, is still wrong and now sits above the gate. The backbone half
+  of this question stays open.
+- **What should the margin gate be under the pruned vote?** `MARGIN_THRESHOLD`
+  was tuned on the six-way vote. The pruned vote is right more often but surer
+  of itself: on the 201 poolable labels 17 models fall under 0.45 against 37 on
+  main, and 6 wrong picks sit above it against 4. With the arbiter off nothing
+  changes. Before switching `--pose-vlm` back on, `--up-margin` 0.6–0.7 is
+  worth a try: replaying gemini's recorded answers gives 191 at 0.45, 192 at 0.6
+  and 194 at 0.69, for 17, 26 and 32 calls, against 190 for 37 calls on main at
+  0.45. That replay chose the threshold on the rows it scores, and one or two
+  models is within noise. Any gate above 0.45 also re-poses the old unarbitrated
+  entries that fall under it: 403 of `embed-cache512`'s 3,380 at 0.6.
+- **The six pose constants were chosen by eye on the labels that score them.**
+  `GEOMETRY_DECIDES`, `GEOMETRY_ARGUES`, `LIKELY_UPS`, the prior's weight,
+  `TileRecipe.siglip_range` and the second look's gate. The result holds across
+  a wide band of each, except that without the prior the gain over main is gone
+  (185/201). No labelled set was held out, and an agent's blind look at 78 moved
+  picks outside the labels went 20–20. A blind draw labelled
+  by hand from the models whose pick moved would settle it.
 - **Does a better backbone help *category* classification?** (→ #23) The whole backbone
   comparison above is up-axis only, where the tiles are near-silhouettes with
   no detail to resolve. Categories are fine-grained text probes over detailed
@@ -280,6 +314,14 @@ never pool `hard` into an accuracy.
   other change to the embedding side; the recall/coverage half and a larger
   sample remain open. LEARNINGS, "What a VLM sees in our renders, and the
   renderer pilot".
+- **Are a view recipe's front views worse, or only different?** With
+  `+p16-384-h1`, `pose.front_view_index` names another view for 30% (31% with
+  `+p16-384-k352-h1`) of 1,002
+  embed-cache512 models, against 8% when the old tower sees a fresh render, and
+  mostly where the old tower's own lead was small. There are no front labels,
+  so neither tower has ever been scored. A blind page of the pairs that differ,
+  60 or so models, would settle it, and would be the first measurement of
+  `front_view` at all. LEARNINGS, "Views through the 384 px tower".
 - **Category classification is render-size sensitive; pose is not.** (→ #24) First data
   on the asymmetry the entry above predicts. Same 8 models, cold, `--views 8
   --elevations 20,-20`, 2048px against 384px:
@@ -367,7 +409,8 @@ never pool `hard` into an accuracy.
   interpreter~~ — refuted by the review (`docs/archive/reviews/2026-08-13.md` §3.1:
   four renderers coexisted; only teardown aborts), so decoupling needs only a
   second renderer kept alive for the process lifetime. `--render-size` is
-  still one knob serving three consumers with different optima.
+  still one knob serving three consumers with different optima. The ensemble no
+  longer needs a second renderer for its 384: `TileRecipe.px` resizes on the GPU.
 - **Does `MARGIN_THRESHOLD` want re-reading after the parser swap?** (→ #17) The numpy
   parser shifts ensemble margins by a mean of 0.024, which walks models across
   the 0.45 gate. `Concrete Chunk (2)` stops escalating at both render sizes and
@@ -384,16 +427,6 @@ never pool `hard` into an accuracy.
 
 ## Structural questions
 
-- **`MpQueueTransport.recv(timeout)` is not bounded once a partial message is
-  in the pipe** (→ #26) (2026-08-18, found while diagnosing the untimed-join hang —
-  see the dated learnings entry). `_poll` succeeding only proves the *first*
-  bytes arrived; the read of the remainder has no deadline, so a writer that
-  dies mid-message leaves the parent blocked in `Connection._recv_bytes`, and
-  that wait sits in the drain, *upstream* of the join the hang fix bounded. It
-  needs a completed render to reach, so it cannot explain the observed stall,
-  but it is reachable on a long run. A proper fix is a length-prefixed read
-  with its own deadline — not a wrapper timeout, which would leave the
-  half-message in the pipe and desynchronise the stream.
 - **A wedged child still ends the run.** (→ #28) `fail_outstanding` sets
   `child_failed`, which stops the walk, so one wedge at model 500 of 1000
   retires the outstanding files and quits — now in ~250 s with durable caches
@@ -425,6 +458,17 @@ never pool `hard` into an accuracy.
   arrangement, both pipelines are bit-reproducible: two identical runs agree on
   every byte, so the noise floor is exactly zero and the variable is the
   arrangement alone.
+
+  **Amended 2026-12-22**
+  ([one upload and an exact fit](docs/learnings/2026-12-22-one-upload-and-an-exact-fit.md)):
+  the carriers are named. The dither depends on how many frames came before, and
+  moves the typical view. Open3D's default far plane depended on earlier meshes
+  and dropped cast shadows; `Renderer._shoot` now sets its own. And the first
+  frame a process draws sets a state of the shadow pass that lasts. So
+  `set_post_processing(False)`, below and in the nondeterminism entry, is not
+  the whole fix: it leaves the first frame's mark. A blank frame at construction
+  removes that one (`eval/draw_history.py`) and is worth adding with it. Dither
+  is then what is left to decide about.
 
   ~~Cheapest honest fix is to warm the renderer the same way on both paths~~ —
   there are not two paths to equalise. A fix has to make the renderer's output

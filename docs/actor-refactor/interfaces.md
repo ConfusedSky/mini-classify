@@ -31,7 +31,11 @@ front of it, that is said inline.
 src/messages.py      the frozen dataclasses; imports pose (for Pose)
 src/transport.py     Transport protocol + MpQueueTransport
 src/loader.py        LoadedMesh + get()                    [child only]
-src/renderer.py      Renderer: tiles, views, residency     [child only]
+src/renderer.py      Renderer: tiles, views, residency; Open3DScene
+                                                           [child only]
+src/filament_scene.py
+                     the same scene on Filament itself, when build_filament.py
+                     has built filament_scene.cpp          [child only]
 src/render_child.py  child process entry: loader+renderer  [child only]
 src/cache_checker.py route(): the admission decision
 src/poser.py         ensemble + continuations + arbiter calls
@@ -84,18 +88,18 @@ Two conventions, because both have already caused confusion between sessions:
   implies the dependency.** That is the reviewable test, not "module X defers
   Y": deferral does not remove a cost, it moves it onto callers — and the set
   of newly-charged callers is empty exactly when they could not have called the
-  function without the dependency in the first place. `up_axis_scores(mesh)`
-  qualifies (you cannot hold an Open3D mesh without open3d); a function taking
+  function without the dependency in the first place. A function taking an
+  Open3D mesh qualifies (you cannot hold one without open3d); a function taking
   a *path* and reaching for open3d would not, and would reintroduce the
   `DEFAULT_MODEL` shape while looking compliant. Check the argument type, not
   the import's position.
 
 | module | may import | must NOT import | because |
 |---|---|---|---|
-| child side (`loader`, `renderer`, `render_child`) | open3d, PIL, numpy, `messages`, pose | **torch** | SigLIP lives in the parent; a torch import in the child costs VRAM and startup for nothing. **This binds `classify_stls.py` too** (wave 2, measured): `spawn` re-executes `__main__` in the child, so a module-scope torch import in the CLI would land in the render child — the CLI imports torch only inside function bodies. Since the eval-debt cleanup the CLI goes further and keeps open3d/numpy/PIL out of its module scope too (`pose` and `renderer` are imported inside `main`/`resolve_pose_vlm`), so `import classify_stls` adds 138 modules rather than 2605 |
+| child side (`loader`, `renderer`, `filament_scene`, `render_child`) | open3d, PIL, numpy, `messages`, pose | **torch** | SigLIP lives in the parent; a torch import in the child costs VRAM and startup for nothing. **This binds `classify_stls.py` too** (wave 2, measured): `spawn` re-executes `__main__` in the child, so a module-scope torch import in the CLI would land in the render child — the CLI imports torch only inside function bodies. Since the eval-debt cleanup the CLI goes further and keeps open3d/numpy/PIL out of its module scope too (`pose` and `renderer` are imported inside `main`/`resolve_pose_vlm`), so `import classify_stls` adds 138 modules rather than 2605 |
 | `poser` | torch (one conversion), numpy, pose, PIL (contact sheet) | open3d renderer calls | the Poser consumes geometry *scores* (computed child-side) and tiles, never the mesh itself |
 | `embedder` | torch, transformers | — | the only owner of models |
-| `pose` | numpy, PIL, `identity`; **open3d only inside `up_axis_scores`** | torch, **any other `src/` module** | the standing rule, unchanged by the move: `pose` is the leaf both sides import (the child for `up_axis_scores`, the Poser for `combine_up`, `messages` for `Pose`), so it must depend on nothing in the pipeline. Living in `src/` makes it a sibling of its importers, not a peer that may import back. open3d is *deferred* because it was charging 2596 modules to every light consumer — `embed_store` → `cluster_models` loaded a rendering library to read `.npy` files. It qualifies under the signature-implies-dependency test above, and **only `up_axis_scores` does**: any new open3d user here must take a mesh, or the import moves to the caller and the rule is broken without the deferred import moving at all. `import src.pose` adds 196 modules, not 2596. `view_angles` and `rotation_to_z_up` moved here from `renderer` (2026-08-19) and are pure numpy — the second was two open3d calls (`Rx(π)` and Rodrigues) that never touched a mesh, so the rendering library was never the point; it keeps a table of the six exact matrices rather than computing them, because that function decides the pixels of every non-`+Z` render and Rodrigues lands ~5e-17 off in the entries that should be zero. The table was transcribed from open3d's construction, noise included, until the 2026-08-31 rebuild regenerated every embedding it had to stay bit-identical to (docs/cache-rebuild.md §1); `identity.RECIPE_VERSION` is what makes a change to it visible in the key now |
+| `pose` | numpy, PIL, `identity` | torch, open3d, **any other `src/` module** | the standing rule, unchanged by the move: `pose` is the leaf both sides import (the child for `up_axis_scores`, the Poser for `combine_up`, `messages` for `Pose`), so it must depend on nothing in the pipeline. Living in `src/` makes it a sibling of its importers, not a peer that may import back. open3d stays out because it was charging 2596 modules to every light consumer — `embed_store` → `cluster_models` loaded a rendering library to read `.npy` files; `import src.pose` adds 196. `up_axis_scores` was the last user, through a deferred import, until 2026-12-22: it now takes the triangle array and draws Open3D's sample points itself, and `tests/test_pose.py` holds it to Open3D's answer. `view_angles` and `rotation_to_z_up` moved here from `renderer` (2026-08-19) and are pure numpy — the second was two open3d calls (`Rx(π)` and Rodrigues) that never touched a mesh, so the rendering library was never the point; it keeps a table of the six exact matrices rather than computing them, because that function decides the pixels of every non-`+Z` render and Rodrigues lands ~5e-17 off in the entries that should be zero. The table was transcribed from open3d's construction, noise included, until the 2026-08-31 rebuild regenerated every embedding it had to stay bit-identical to (docs/cache-rebuild.md §1); `identity.RECIPE_VERSION` is what makes a change to it visible in the key now |
 | `identity` | stdlib only | **anything in `src/`, and any third-party import** | the deepest leaf: every cache keys on it (invariant 2), `pose` imports it, and a leaf below the leaf must cost nothing to import anywhere — parent, child, or a bare test |
 | `cachedir` | stdlib, `naming`, `identity` | **torch, open3d, numpy, PIL** | the CLI imports it at module scope, so the first row's `spawn` argument binds it too; and the read-only tools (`cluster_models.py`) must be able to find their way around a cache without loading a model. The rule binds this module's *callers*, not only its module scope: a deferred import still lands in whoever calls the function, so `add_cache_args` importing `--model`'s default from `embedder` put torch into `cluster_models.py` and `migrate_cache_keys.py` the moment they built a parser (836 modules, ~0.9 s — measured and fixed 2026-08-18). `DEFAULT_MODEL` lives in `identity` with `DEFAULT_ELEVATIONS` now, one copy on the stdlib side of the line, and nothing here imports outside the rule at any scope. `done` imports `view_config` from here rather than owning it, for the same reason |
 | `query` | numpy, stdlib | **torch, `done`, anything holding a model** | the query path both `test_categories.py` and the API server (docs/api/surface.md) call, and the reason it is a module rather than a REPL function: two consumers, one formula. `pool_sims` lived in `done` until 2026-08-19, which meant a tool wanting to pool an array imported the pipeline's terminal stage — torch, csv, the transport — to get it. The dependency runs the other way now: `done` imports the pooling it scores with, because scoring is a leaf and the stage that scores is its consumer. Text embedding stays the caller's (it hands in a `(dim, n_texts)` matrix), which is what keeps torch out: `import src.query` adds 135 modules, all numpy, with torch and open3d absent from `sys.modules` — `tests/test_query.py` asserts that absence in a subprocess so the rule fails loudly rather than drifting |
@@ -104,8 +108,8 @@ Two conventions, because both have already caused confusion between sessions:
 | `embed_store` | numpy, `pose`, `cachedir`, `identity`, `naming` | **torch** | the read side of what `done` writes. `cluster_models.py` clusters cached vectors and never loads SigLIP; keeping torch out of this module is what lets it stay that way. `naming` (stdlib-only) is for the manifest loader, which must apply the walk's `skip()` vocabulary or resurrect models a filter change removed |
 | `messages` | pose, numpy; torch **under `TYPE_CHECKING` only**, with `from __future__ import annotations` | a module-scope `import torch` | the child unpickles its tasks from `messages` — a real torch import there hands the child exactly the dependency the first row forbids (I8). The two tensor-typed messages never cross a queue, so the name is annotation-only |
 
-(pose.py imports open3d for `up_axis_scores`, so the parent transitively
-imports open3d too — import only; no renderer is ever created parent-side.)
+(The parent still imports open3d, through `renderer.RENDER_FORMATS` in the
+CLI's `main` — import only; no renderer is ever created parent-side.)
 
 ## The wiring
 
@@ -119,7 +123,7 @@ imports open3d too — import only; no renderer is ever created parent-side.)
 │ parent is a function     │ | EndOfInput         │      │ LoadedMesh           │
 │ call — the next diagram  │                      │      ▼                      │
 │                          │  results (bounded)   │  renderer.pose_tiles /      │
-│                          │ ◀────────────────────┤  renderer.views (rot. copy) │
+│                          │ ◀────────────────────┤  renderer.views             │
 │                          │ PoseTiles(geo,tiles) │  save renders (child owns)  │
 │                          │ | EmbedViews         │      │                      │
 │                          │ | Rendered | Failure │  resident LRU (bytes)       │
@@ -149,7 +153,9 @@ arrow above) and `done.on` (rows and retirement — not always both; the
                 embedder.embed_tiles
                      │ TileEmbeds
                      ▼
-                poser.on_tile_embeds ─┬─ Resolved ─▶ route(f, i) again — the
+                                      ┌─ PoseRenderTask(candidates) ▶ tasks.send
+                                      │             a second look, at most one
+                poser.on_tile_embeds ─┼─ Resolved ─▶ route(f, i) again — the
                                       │             pose store is warm now, so
                                       │             the warm-.npy + redraw arms
                                       │             above apply (parity)
@@ -167,8 +173,11 @@ arrow above) and `done.on` (rows and retirement — not always both; the
 ```python
 class Transport(Protocol):            # src/transport.py
     def send(self, msg) -> None       # blocks only if bounded and full
-    def recv_nowait(self):            # a message, or None if empty
-    def recv(self, timeout=None):     # a message; None = nothing arrived
+    def recv_nowait(self):            # a message, or None if no whole one
+                                      # is in yet; never sleeps
+    def recv(self, timeout=None):     # a message; None = no whole one in time.
+                                      # The timeout holds partway through one,
+                                      # which is kept for the next call
     def close(self) -> None           # drop: cancel_join_thread + close —
                                       # unflushed pickles are abandoned, so an
                                       # aborting parent cannot be held open by
@@ -306,10 +315,16 @@ terminates it. Conventions:
   crosses with the tiles because the mesh does not; `force_escalate` is
   echoed off the task untouched, because the Poser reads it and the task
   never reaches the Poser.
+  * Under `RenderConfig.tile_recipe` (`pose.tile_recipe(model, render_size)`,
+    None for an uncalibrated pair) only `pose.tile_candidates(geo_scores)` get
+    a tile, which may be none of them; without a recipe all six do. `tiles` is
+    keyed by `UP_CANDIDATES` index either way, so a subset cannot be
+    misnumbered.
+  * A task with `candidates` set is the Poser's second look: those ups, from
+    the resident mesh, and `geo_scores=None` because the Poser has them.
 * `EmbedRenderTask` → `renderer.views(lm, index, pose.up)` (`index` because
   residency and `Release` key on it, invariant 2; `lm=None` on a resident
-  hit) — **`mesh.rotate` on a
-  copy of the resident mesh, never in the camera** (I11 resolved
+  hit) — **the geometry turns, never the camera** (I11 resolved
   2026-08-17, reversing this note's draft rule). Measured:
   `eval/views_camera_rotation.py` compared camera-carried rotation against
   `mesh.rotate` over the full view set (3 STLs × 6 ups × 16 views) and
@@ -317,10 +332,11 @@ terminates it. Conventions:
   config, against a 2/255 repeat floor — the IBL fill light is
   world-fixed and this Open3D build cannot rotate it, so camera rotation
   changes what the fill illuminates and would shift embeddings under
-  existing cache keys. Rotating a *copy* keeps every cache entry valid and
-  keeps residency's real win — the parse+load is still saved; the revisit
-  pays the ~275 ms re-upload (Spike 3's measurement). The resident
-  original is never mutated. `pose_tiles` keeps the camera rotation: the
+  existing cache keys. The turn is a scene transform on the geometry the
+  pose pass uploaded (2026-12-22), so a mesh is uploaded once, unless it was evicted in between;
+  one whose pose came from the cache is uploaded by `views` itself. `views`
+  removes the geometry when it is done and leaves the host mesh resident,
+  never turned. `pose_tiles` keeps the camera rotation: the
   pose path has always rendered that way in production, and the pose
   cache's provenance is camera-rotated tiles. `needs_embed=False` → save
   renders, then send
@@ -331,9 +347,15 @@ terminates it. Conventions:
 * `Release(file, index)` clears a resident mesh's `in_flight` flag, dropping
   it to normal LRU eligibility; unknown or already-cleared indices are a
   no-op, which is what lets the parent send it unconditionally (K1).
+* What draws is `renderer.make_scene`'s choice: `filament_scene.FilamentScene`
+  when the module is built for the installed Open3D, `renderer.Open3DScene`
+  otherwise, with one printed line saying why. Both take the same calls (`add`,
+  `show`, `turn`, `remove`, `shoot`) and draw the same images, so nothing above
+  them knows which one runs and no cache key records it
+  (docs/learnings/2026-12-22-our-own-filament-module.md).
 * `EndOfInput` terminates the loop — and `run_child` then flushes
   stdout/stderr and exits with **`os._exit(0)`**, never by returning (K2):
-  interpreter teardown would destroy the `OffscreenRenderer`, and teardown
+  interpreter teardown would destroy an `OffscreenRenderer`, and teardown
   is the one thing this repo has a hard constraint about (CLAUDE.md:
   renderers live for the process lifetime, never destroyed — the abort is
   Filament throwing from a destructor). The stdio flush matters because
@@ -363,9 +385,10 @@ class Poser:
                                        # subtractions need membership, which is
                                        # why this is an exposed attribute and
                                        # not a bool predicate
-    def __init__(self, up_T, down_T, arbiter: Arbiter, record_pose, vlm_cfg): ...
-    def on_tiles(self, m: PoseTiles) -> EmbedTilesRequest
-    def on_tile_embeds(self, m: TileEmbeds) -> Resolved | None
+    def __init__(self, up_T, down_T, arbiter: Arbiter, record_pose, vlm_cfg,
+                 clock=monotonic, recipe=None): ...     # the render child's recipe
+    def on_tiles(self, m: PoseTiles) -> EmbedTilesRequest | PoseRenderTask | Resolved | None
+    def on_tile_embeds(self, m: TileEmbeds) -> PoseRenderTask | Resolved | None
     def poll(self) -> list[Resolved | Failure]                    # J3; O5
     def fold_done(self) -> int         # abort step 1: fold every ALREADY-resolved
                                        # future. No wait, so no exposure. What it
@@ -384,10 +407,18 @@ class Poser:
                                        # abort's closing line, when non-zero
 ```
 
-* `on_tiles` stashes `(geo_scores, tiles-grid)` keyed by index and returns
-  the embed request — it cannot finish without the Embedder.
-* `on_tile_embeds` pulls the tensor off the GPU (the one
-  `.float().cpu().numpy()`), runs `upright_scores` → `combine_up`, records
+* `on_tiles` stashes a `Look` (geometry scores, tiles and upright scores by
+  candidate) keyed by index and returns the embed request — it cannot finish
+  without the Embedder. A `PoseTiles` with no tiles means geometry decided, so
+  it resolves on the spot, recording geometry's own lead as the margin (never
+  None, which `pose_is_sufficient` reads as a miss).
+* **A second look.** Under a recipe, a first vote under `MARGIN_THRESHOLD`, or
+  a file about to go to the arbiter, returns a `PoseRenderTask` for the ups not
+  yet tiled instead of a pose. The file stays admitted and owed by the child,
+  the vote is retaken over all six, and the arbiter's sheet is always six tiles
+  in `UP_CANDIDATES` order. There is no third look: nothing is left unseen.
+* `on_tile_embeds` runs `upright_scores` → `combine_tiled` (or
+  `combine_up` without a recipe), records
   the resolved `Pose` through `record_pose` — **`Done`'s write API, not a
   dict reference** (I9) — and returns `Resolved(file, index)`, or `None`
   having parked the file on a submitted arbiter `Future` (Q1 of the
@@ -457,23 +488,53 @@ mid-abort and extend the very wait being spent. `wait=False` over
 timeout to the caller (`FOLD_S`) instead of surrendering it to a pool that
 has no notion of the 300 s transport deadline.
 
-### Embedder — synchronous, owns the GPU
+### Embedder — launches forwards, owns the GPU
 
 ```python
 class Embedder:
-    text_embeds: torch.Tensor                     # read-only after __init__
+    text_embeds: torch.Tensor                     # read-only after __init__,
+                                                  #   on the host like the rest
     up_T: np.ndarray; down_T: np.ndarray          # handed to Poser at wiring
     front_T: torch.Tensor; back_T: torch.Tensor   # handed to Done for
                                                   #   front_view (D-R1-2)
-    def embed_tiles(self, m: EmbedTilesRequest) -> TileEmbeds
-    def embed_views(self, m: EmbedViews) -> Embedded
+    def embed_tiles(self, m: EmbedTilesRequest) -> Launched   # of TileEmbeds
+    def embed_views(self, m: EmbedViews) -> Launched          # of Embedded
+
+class Launched:
+    message: TileEmbeds | Embedded     # embeds is a host tensor, garbage until
+    def ready(self) -> bool            #   the forward has been waited on
+    def wait(self) -> None
 ```
 
-Both methods block for the forward pass — in v1 that *is* the pipeline's
-pacing, and torch releases the GIL, so the child renders on. `--compile`
-wraps `get_image_features` here and nowhere else. If instrumentation ever
-shows the parent starving the 4060, a queue goes in front of these two
-methods and nothing else changes.
+`model_name` may carry a **view recipe** after a `+`
+(`google/siglip2-so400m-patch16-512+p16-384-h1`, `identity.VIEW_RECIPES`).
+`embed_views` then goes through a `ViewTower`: a cheaper vision tower that
+resizes on the GPU, and a linear head from `src/weights/` that maps its output
+into the named checkpoint's space. Text, probe banks and pose tiles stay on
+the checkpoint itself, so poses do not move. A recipe whose weights file holds
+an `order` also skips most blank patches (`p16-384-k352-h1`), and refuses views
+that are not on the backdrop it finds them by. Vectors in one space are
+interchangeable: `cachedir.cached_embeds` is the one lookup, asked by
+`cache_checker.route` and both `embed_store` loaders, and it accepts any
+`identity.same_space` name.
+
+Both methods block for the preprocessing and return at the launch; the driver
+keeps `AHEAD` forwards in flight and lands them oldest first, so the parent
+preprocesses and scores while the 4060 works. Two details make the overlap
+real, and dropping either silently serialises it: the input is copied from
+**pinned** memory (a pageable copy waits for the forward in progress), and the
+host copy of the result is queued **at launch** (asked for later, it would sit
+behind the next forward on the same stream). `--compile` wraps
+`get_image_features`, and a recipe's own tower (its encoder alone
+when it skips patches), here and nowhere else.
+
+Pixels reach the forward through `Preprocessor`. At the tower's native size
+the processor is a function of one byte, so its own output becomes a 256-entry
+table: `upload` sends uint8 to the device, `look_up` returns the same
+`pixel_values` the processor would, bit for bit. Every other size or dtype,
+and any processor that fails the table's self-check, takes the processor's
+path. `upload` answers None there, so a forward with its own device-side
+resize can use it only on native-size images.
 
 ### Done — the only writer, and the owner of retirement
 
@@ -539,7 +600,7 @@ class DriverState:                            # the container three passes asked
     admitted_files: dict[int, Path]           # O1): drain and fail_outstanding
     last_progress: float                      # write drv.* attributes, which
     child_failed: bool = False                # Python scoping cannot silently
-                                              # rebind as locals. Lives in
+    launched: deque[Launched]                 # rebind as locals. Lives in
                                               # src/driver.py — bookkeeping,
                                               # not a message.
 
@@ -659,7 +720,11 @@ to stop a scoping bug. The map is **new bookkeeping, deliberately
 unpruned** (M2): pruning would need `Done` to call back into the driver
 on retirement, the coupling I10 avoided, and unpruned it holds one `Path`
 per admitted file — ~1758 at the end of a full run, nothing. Two
-subtractions read it, and they differ by exactly the parked set:
+subtractions read it, and they differ by exactly the parked set. Both leave
+out a file whose forward is in `launched`: the child has answered for it, so
+its silence says nothing about the child and its death costs the file nothing.
+When such a file lands on a task the child must serve, `dispatch` sends it and
+the file is owed again:
 
 * `outstanding()` — the map minus `Done`'s `retired_ids`, **filtered to
   files that still need the child** (M4). The filter reads two things by
@@ -713,19 +778,44 @@ an unguarded drain would regress that, and a naive guard would admit
 without retiring, which is I1's hang wearing a different hat.
 
 ```python
+def land():                         # the oldest forward, inside the same
+    x = drv.launched.popleft()      # Failure+drop guard as the match arms below:
+    x.wait()                        # a CUDA error surfaces here, not at launch
+    match x.message:
+        case TileEmbeds():
+            out = poser.on_tile_embeds(x.message)
+            if out is not None: dispatch(out)              # task, or Retired
+        case Embedded():            done.on(x.message)
+
 def drain(block):                   # driver state is written as drv.* (O1): an
                                     # attribute write cannot become a shadowing
                                     # local the way N4's bare name did
-    while (m := results.recv(SHORT) if block else results.recv_nowait()) \
-            is not None:                                   # not truthiness (J8)
+    while True:                     # at most ONE wait per call, on the pipe or on
+                                    # the oldest forward: whatever it brings may
+                                    # have retired a file, and then the walk has a
+                                    # slot to fill
+        if drv.launched and land(wait=block and len(drv.launched) >= AHEAD):
+            block = False; continue                        # False: still running
+        if len(drv.launched) >= AHEAD:                     # no room to launch
+            emptied = False; break                         # another: go admit
+        dead = child.exitcode is not None                  # BEFORE the recv, so a
+        m = (results.recv(POLL if drv.launched else SHORT) # last message sent on
+             if block else results.recv_nowait())          # the way out is read
+        if m is None: emptied = True; break                # not truthiness (J8)
+        block = False
         drv.last_progress = now()
         try:
             match m:
                 case PoseTiles():
-                    out = poser.on_tile_embeds(embedder.embed_tiles(poser.on_tiles(m)))
-                    if out is not None: dispatch(out)      # task, or Retired
-                case EmbedViews():          done.on(embedder.embed_views(m))
-                case Rendered() | Failure(): done.on(m)
+                    out = poser.on_tiles(m)
+                    if isinstance(out, EmbedTilesRequest): # not if geometry decided
+                        drv.launched.append(embedder.embed_tiles(out))
+                    else: dispatch(out)                    # nothing to land
+                case EmbedViews():
+                    drv.launched.append(embedder.embed_views(m))
+                case Rendered():             done.on(m)
+                case Failure():              done.on(m); poser.drop(m.index)
+                                             # a failed second look has a stash
         except Exception as e:
             done.on(Failure(m.file, m.index, str(e)))      # retire, never crash
             poser.drop(m.index)                            # and unpin its tiles
@@ -751,11 +841,13 @@ def drain(block):                   # driver state is written as drv.* (O1): an
                                     # anything (the wedge O2 protected), owed()
                                     # is non-empty and no reset happens, so a
                                     # mid-run fold still cannot save a wedge.
-    if outstanding() and (child.exitcode is not None or
+    if emptied and outstanding() and (dead or
             (child_owed() and now() - drv.last_progress > STALL_S)):
         fail_outstanding()          # LAST, after the recv loop AND poll (M1):
                                     # a result already in the pipe is consumed
-                                    # first and never mis-blamed, and both
+                                    # first and never mis-blamed (`emptied`: a
+                                    # drain that left messages there for want of
+                                    # a launch slot decides nothing), and both
                                     # blocking loops route through drain. The
                                     # stall half watches child_owed() (N1); the
                                     # outer outstanding() guard keeps a dead
@@ -772,10 +864,12 @@ harmlessly, and it runs at the end of `drain` where no caller is
 mid-iteration over the same indices. It also sets `drv.child_failed`, the
 flag that stops the walker admitting to a dead child (N3). Names, so
 nobody hunts for them (N6): `STALL_S` is a driver constant beside
-`WINDOW`, `SHORT`, and the abort path's `FOLD_S`, and `now()` is
+`WINDOW`, `AHEAD`, `SHORT`, and the abort path's `FOLD_S`, and `now()` is
 `time.monotonic()`.
 
-(`results.recv` with a short timeout when blocking — the `Transport`
+(`results.recv` with a short timeout when blocking, and a shorter one while a
+forward runs, since nothing wakes on a pipe and a CUDA event together — the
+`Transport`
 protocol has no iterator, I16 — and every produced task flows through the
 one `dispatch`, not two paths.)
 
@@ -789,7 +883,10 @@ driver          child                poser          embedder   arbiter    done
   │                                  │ on_tiles: stash
   │                                  ├─EmbedTilesRequest─▶│ forward
   │                                  │◀────TileEmbeds─────┤
-  │                                  │ combine_up → margin < gate
+  │                                  │ combine_tiled → margin < gate
+  │◀─PoseRenderTask(the ups not tiled)┤   (a second lap of the lines above,
+  │                                  │    skipped when all six were tiled)
+  │                                  │ combine_tiled over six → margin < gate
   │                                  ├──record_pose──────────────────────────▶│
   │                                  ├─────submit(sheet call)────▶│ (24s, async)
   │                                  │ parked[index]=Future       │
@@ -797,7 +894,7 @@ driver          child                poser          embedder   arbiter    done
   │                                  │ poll(): Future done ◀──────┘
   │                                  │ fold answer, record_pose ─────────────▶│
   │◀─EmbedRenderTask(pose)───────────┤
-  ├──send──────▶│ views (rotated copy; resident hit)
+  ├──send──────▶│ views (resident hit, no second upload)
   │             ├──EmbedViews────────▶ (driver drain)
   │                                             │ forward
   │                                        Embedded ──────────────────▶│ score,
@@ -837,6 +934,10 @@ tasks.close()               # cancel_join_thread: unflushed pickles must not
                             #   hold the process open (I6)
 child: daemon, join(timeout) — abandoned renders are debug artifacts
 ```
+
+Forwards still in `launched` are dropped, like every other in-flight file:
+landing tiles could submit an arbiter call after the arbiter's shutdown, and a
+dropped file has no row, so the next run picks it up.
 
 **Why the wait is not a concession.** Cancelling the queue and abandoning
 the in-flight calls — the obvious shape, and today's — pays for up to eight
