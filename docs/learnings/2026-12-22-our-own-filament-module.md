@@ -101,7 +101,9 @@ this change.
 The first frame of a process also leaves a mark, on the shadows (PR #34). The
 module carries it too: with other meshes drawn first and the frame count held,
 0.53% of its pixels move, as they do through Open3D (`eval/draw_history.py`). It
-has none of Open3D's state, so the mark is Filament's or the driver's.
+has none of Open3D's state, so the mark is most likely Filament's or the
+driver's. The runs that isolate the first frame need Open3D's switches, so they
+were not repeated on the module.
 
 ## The scores are the same bits
 

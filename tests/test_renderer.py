@@ -327,7 +327,7 @@ def test_views_fits_every_vertex_of_a_large_mesh(rig):
 
 def test_every_shot_sets_its_own_far_plane(rig):
     """Left to Open3D, the far plane carries every mesh drawn before (the
-    comment in `_shoot`). So the same mesh must get the same planes in company
+    docstring of `far_plane`). So the same mesh must get the same planes in company
     as alone, on both paths."""
     def fars(r, index):
         r.scene._renderer.fars = []

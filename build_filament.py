@@ -4,8 +4,9 @@ Open3D upgrade, everything still runs through Open3D.
 
   .venv/bin/python build_filament.py
 
-Needs g++, and once a 20 MB download: the Filament 1.9.19 that Open3D 0.19 is
-built from, by the URL and checksum in Open3D's own filament_download.cmake.
+Needs g++, the EGL, OpenGL and X11 libraries, and once a 20 MB download: the
+Filament 1.9.19 that Open3D 0.19 is built from, by the URL and checksum in
+Open3D's own filament_download.cmake.
 Everything lands in ~/.cache/mini-classify/filament, shared by every checkout.
 Run it again after changing src/filament_scene.cpp.
 """

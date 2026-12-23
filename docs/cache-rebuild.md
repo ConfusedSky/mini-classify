@@ -472,6 +472,16 @@ so settling it is arguably correct, and preserving the old marker would need
 the Poser to read the store, which J6 forbids. Never quote "the marked
 population" as an exact count across runs.
 
+## 9. The geometry scores draw Open3D's sample points
+
+`pose._sample_draws` and `pose._twice_areas` repeat Open3D's
+`sample_points_uniformly` to the last bit: its generator, its order of draws,
+its rounding. Nothing about a good up-axis score needs that. It is there so that
+poses resolved before 2026-12-22 and after it are the same poses, with no
+`POSE_CACHE_VERSION` bump. A rebuild that re-resolves every pose may take any
+seeded sample instead, or score the triangles' areas without sampling. The
+Open3D comparisons in `tests/test_pose.py` go with it.
+
 ## Not on this list
 
 Things that look like rebuild debt and are not:
