@@ -125,16 +125,17 @@ BLANK_TOLERANCE = 4.5
 
 def check_backdrop(images):
     """Raise unless `images` sit on the backdrop that blank patches are found
-    by. `renderer.tight_view_cams` leaves a margin round the mesh, so a frame's
-    outermost pixels are backdrop whatever the model."""
+    by. `renderer.tight_view_cams` leaves a margin round the mesh, so hardly
+    any of a frame's outermost pixels are anything else."""
     for x in images:
         edge = np.concatenate([x[0], x[-1], x[:, 0], x[:, -1]]).astype(int)
         share = (np.abs(edge - BACKDROP).max(-1) <= 1).mean()
         if share < 0.9:
             raise ValueError(
                 f"the view's backdrop is not {BACKDROP} ({share:.0%} of its edge "
-                f"is, median {np.median(edge):.0f}): the render recipe changed, "
-                f"and a view recipe that drops blank patches needs a refit")
+                f"is, median {np.median(edge):.0f}): the render recipe changed, and "
+                f"a view recipe that drops blank patches needs a refit; or, if "
+                f"other files pass, this mesh runs out of the frame")
 
 
 class VisionTower:
@@ -243,8 +244,12 @@ class ViewTower(VisionTower):
         with safe_open(path, "pt", device=device) as f:
             meta = f.metadata()
             self.head = [f.get_tensor(k).float() for k in "msWb"]
-            # a head is fitted on what one tower keeps, so the two share a file
-            order = f.get_tensor("order") if "order" in f.keys() else None
+            # A head is fitted on what one tower keeps, so the two share a file.
+            # Any one of the three asks for all: a missing one raises here.
+            keep = {}
+            if "order" in f.keys() or meta.keys() & {"blanks", "floor"}:
+                keep = dict(order=f.get_tensor("order"),
+                            blanks=int(meta["blanks"]), floor=int(meta["floor"]))
         if meta["space"] != space:
             raise ValueError(f"--model {model_name}: recipe {recipe!r} maps "
                              f"into {meta['space']}, not {space}")
@@ -253,8 +258,7 @@ class ViewTower(VisionTower):
         if render_size not in (None, int(meta["render_size"])):
             raise ValueError(f"--model {model_name}: recipe {recipe!r} was fitted "
                              f"at --render-size {meta['render_size']}, not {render_size}")
-        super().__init__(meta["tower"], device, compile_forward, order,
-                         int(meta.get("blanks", 0)), int(meta.get("floor", 0)))
+        super().__init__(meta["tower"], device, compile_forward, **keep)
 
     def __call__(self, images, batch=0) -> torch.Tensor:
         return apply_head(self.pooled(images, batch), *self.head).to(self.dtype)

@@ -8,7 +8,7 @@ Thingiverse models from `embed-cache-test`. RTX 4060 Laptop. Times marked B
 ran on the `balanced` power profile, the rest on `performance`.*
 
 About 70% of a view is backdrop. `p16-384-k352-h1` runs
-`siglip2-so400m-patch16-384` on 352 of a view's 576 patches, and maps the
+`siglip2-so400m-patch16-384` on at least 352 of 576 patches, and maps the
 result into the 512 px space with a head fitted on exactly that. It is a view
 recipe like `p16-384-h1`: new vectors go into an existing cache, and nothing
 old needs re-embedding.
@@ -20,10 +20,16 @@ level with `p16-384-h1` within noise.**
 ## What is kept
 
 Every patch that shows the mesh, then blank ones in a fixed order until the
-view has 352, and never fewer than 64 blank ones. Blank patches are not idle.
-The tower parks global state on them at habitual positions, so the order is
-measured: which positions reach the largest token norm, while blank, after
-encoder layer index 5, over 82 models outside the pilot.
+view has 352, and never fewer than 64 blank ones. The fullest view sets one
+length for its model: 352 for 82% of the library models, up to 504 for the
+rest, 359 on average (Thingiverse: 81%, up to 490).
+
+Blank patches are not idle. The tower parks global state on them at habitual
+positions, so the order is measured: which positions reach the largest token
+norm, while blank, after encoder layer index 5, over 82 models outside the
+pilot. The layer comes from an earlier screen of this tower at 64 blanks, cosine
+to the whole tower on calibration models: 0.979 for index 5, against 0.962,
+0.949 and 0.952 for 2, 11 and 18.
 
 ## Choosing how much, by held-out cosine
 
@@ -46,7 +52,7 @@ Times are per model of 8 views, upload included.
 - At 10 ms for 0.001 of cosine, 64, 128 and both floors tie within 0.3. The
   most accurate of them was taken, before any search score was read.
 - The rows used two forwards, split by how full the views are. Under the floor
-  nearly every view keeps 352 anyway, so the split went. That is the shipped
+  four models in five sit at 352 anyway, so the split went. That is the shipped
   code: 133 ms (B), cosine 0.9829 at the same ridge.
 - One view to a forward is slower, 124 ms against 104 at 64 blanks.
 
@@ -55,44 +61,56 @@ best and then the shift that keeps old and new vectors equally alike: 0.9822,
 against 0.9844 for `p16-384-h1` by the same rule. On Thingiverse, which neither
 head saw: 0.9803 against 0.9828.
 
+**A longer list costs no accuracy.** The fullest view sets the length for the
+whole call, so a run with more views per model can keep more than the head was
+fitted on. On 201 library models, a call shared with another model's 8 views
+changes cosine by +0.0001, and floors of 384 to 576 by +0.0005 to +0.0009 (the
+shipped head, which has seen these models). Keeping less is what hurts: -0.0017
+at a floor of 304.
+
 ## Search
 
-Scored once, for that one setting. Each model by a head that never saw its kit.
+Scored for that one setting and no other. Each model by a head that never saw
+its kit.
 
 | | `p16-384-h1` | `p16-384-k352-h1` | change, 95% |
 |---|---|---|---|
-| pilot nDCG@20, 12 queries, unjudged as 0 | 0.872 | 0.867 | -0.0045 [-0.0100, +0.0003] |
-| pilot, unjudged dropped | 0.884 | 0.877 | |
-| file-name nDCG@20, 85 queries, 3,071 models | 0.4985 | 0.5032 | +0.0047 [-0.0019, +0.0114] |
+| pilot nDCG@20, 12 queries, unjudged as 0 | 0.872 | 0.867 | -0.0045 [-0.0098, +0.0002] |
+| pilot, unjudged dropped | 0.884 | 0.877 | -0.0072 [-0.0155, +0.0011] |
+| file-name nDCG@20, 85 queries, 3,071 models | 0.4985 | 0.5032 | +0.0047 [-0.0017, +0.0114] |
 | top-10 overlap with the cached vectors, 174 queries | 0.909 | 0.905 | |
 | front view as cached | 0.701 | 0.694 | |
 
-The cached vectors score 0.881 on the pilot and 0.4950 on file names. Both
-changes sit inside the ±0.01 noise band and point opposite ways, so there is no
-effect found. The pilot interval barely reaches zero, though: a small loss is
-possible. On Thingiverse, 150 of 2,977 models replaced: file-name nDCG -0.0020
-[-0.0056, +0.0014] against that cache.
+The cached vectors score 0.881 on the pilot and 0.4950 on file names. All three
+changes sit inside the ±0.01 noise band and the two label sets point opposite
+ways, so there is no effect found. The pilot intervals barely reach zero, though,
+and twelve queries cannot rule out a loss of 0.01. On Thingiverse, 150 of 2,977
+models replaced: file-name nDCG -0.0020 [-0.0056, +0.0014] against that cache
+(`p16-384-h1`: -0.0014).
 
-**Mixed half old, half new.** No worse than `p16-384-h1`:
+**Mixed half old, half new.** Level with `p16-384-h1`:
 
 | | re-embed that changes nothing | `p16-384-h1` | `p16-384-k352-h1` |
 |---|---|---|---|
-| new vectors' share of `/similar` top 10, old query | 0.508 | 0.515 | 0.519 |
-| the same, new query | 0.499 | 0.520 | 0.524 |
-| text top 10, new half's gain over its share when all old | +0.0021 | +0.0063 | +0.0053 |
+| new vectors' share of `/similar` top 10, old query | 0.507 | 0.514 | 0.520 |
+| the same, new query | 0.502 | 0.516 | 0.520 |
+| text top 10, new half's gain over its share when all old | +0.0009 | +0.0012 | +0.0032 |
+
+The last row depends on the draw: other splits gave +0.0063 and +0.0053.
 
 In a full index (`view_head_quality.crowding`), the `/similar` top-10 places new
-models hold, as a ratio to the control's:
+models hold, as a ratio to the control's. The change is paired over new models:
 
-| new models | asked from | `p16-384-h1` | `p16-384-k352-h1` |
-|---|---|---|---|
-| library, 501 of 3,071 | old models | 0.994 [0.965, 1.022] | 0.991 [0.964, 1.021] |
-| | new models | 1.120 [1.067, 1.175] | 1.123 [1.066, 1.180] |
-| Thingiverse, 150 of 2,977 | old models | 0.870 [0.807, 0.936] | 0.831 [0.774, 0.893] |
-| | new models | 1.000 [0.836, 1.192] | 1.018 [0.870, 1.189] |
+| new models | asked from | `p16-384-h1` | `p16-384-k352-h1` | change, 95% |
+|---|---|---|---|---|
+| library, 501 of 3,071 | old models | 0.997 | 0.996 | -0.001 [-0.020, +0.019] |
+| | new models | 1.115 | 1.107 | -0.008 [-0.043, +0.027] |
+| Thingiverse, 150 of 2,977 | old models | 0.870 | 0.853 | -0.017 [-0.047, +0.015] |
+| | new models | 1.000 | 1.018 | +0.018 [-0.098, +0.133] |
 
-On Thingiverse the bias `p16-384-h1` already has, new models too rare among old
-ones' neighbours, looks slightly larger. The intervals overlap.
+On Thingiverse new models are already too rare among old ones' neighbours with
+`p16-384-h1`. This recipe leans the same way a little further. With every old
+model asked instead of 1,500 the change is -0.024 [-0.051, +0.003].
 
 ## The models most at risk
 
@@ -114,8 +132,11 @@ ones' neighbours, looks slightly larger. The intervals overlap.
 
 The backdrop is asked for as white and comes out as a dithered 235. It is part
 of the render recipe. `embedder.check_backdrop` wants 90% of each view's
-outermost pixels within 1 of 235 (the lowest of 8,016 views had 99.2%). If not,
-the file fails with the reason and no vector is written.
+outermost pixels within 1 of 235 (the lowest of 8,016 views had 99.2%; in the
+27,040 JPEG renders kept in `embed-cache512`, a mesh reaches the edge in 8 and
+covers at most 2% of it). If not, the file fails with the
+reason and no vector is written. The run goes on, so a backdrop that moved for
+good fails every file.
 
 ## End to end
 
@@ -130,8 +151,26 @@ NVMe, B. Seconds per model after the first 8 files:
 View preprocessing plus forward, per model: 452, 210 and 128 ms on `sample60`;
 494, 219 and 135 on `lib120`. Pose embedding, 690 to 770 ms, is untouched and
 hides part of it: on `lib120` it came out 19 ms slower in the last arm by chance,
-a quarter of the 84 ms saved. Up picks agree with main on 60 of 60 in both
-rounds, and on 109 of 110 (`p16-384-h1`: 110).
+a quarter of the 84 ms saved.
 
-`--compile` works, with one 25 s compile for all lengths, and gains little on the
-forward alone: 98 against 104 ms at 64 blanks.
+**With `--compile`**, which `embed-cache512` is built with, 1 round, B:
+
+| sample | main | `p16-384-h1` | `p16-384-k352-h1` | over `p16-384-h1` | over main |
+|---|---|---|---|---|---|
+| `sample60`, after 8 files | 1.292 | 1.167 | 1.105 | 1.06x | 1.17x |
+| `sample60`, all files | 1.417 | 1.283 | 1.360 | 0.94x | 1.04x |
+| `lib120`, after 8 files | 1.527 | 1.251 | 1.210 | 1.03x | 1.26x |
+| `lib120`, all files | 1.577 | 1.300 | 1.330 | 0.98x | 1.19x |
+
+One compile covers every length, but it takes about 9 s longer than
+`p16-384-h1`'s, so a run shorter than about 130 to 190 new models is slower than
+with that recipe. On the forward alone compiling gains little: 98 against 104 ms
+at 64 blanks.
+
+**Up picks.** Eager, they agree with main on 60 of 60 in both rounds and on 109
+of 110 (`p16-384-h1`: 110). Compiled, 60 of 60 and 107 of 110 (109). The recipe
+does not touch pose tiles: in one eager round every pose margin equals
+`p16-384-h1`'s to the last digit. In the others the margins move by up to 0.22,
+and so do one recipe's own margins between two of its runs, with 1 to 2 of 110
+picks flipping. The likely cause is draw order: faster views change which frame
+the child draws next, and Filament's pixels depend on that.
