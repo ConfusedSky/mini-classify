@@ -8,7 +8,9 @@ towers on one set of pixels, so other pixels are a silent loss of accuracy.
 
   1. Render an even sample of a cache's collection through the production
      `Renderer`, and embed the same arrays with both towers. Resumable:
-     `--minutes` ends a sitting, and the next one skips what is done.
+     `--minutes` ends a sitting, and the next one skips what is done. Sample a
+     cache that holds no recipe vectors: `cached`, the production column every
+     comparison starts from, is whatever the cache has.
 
        eval/fit_view_head.py features --cache-dir embed-cache512 --n 800 \\
            --out eval/out/view-head/library

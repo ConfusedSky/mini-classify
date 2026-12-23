@@ -16,7 +16,7 @@ answer the 512 checkpoint's text. A linear head fixes that:
 Text, probe banks and pose tiles stay on the 512 checkpoint.
 
 **It is 1.14x end to end on `lib120` (1 round) and 1.20x on `sample60`
-(2 rounds), text search is level with production within noise, and its vectors
+(2 rounds), or 1.17x and 1.16x under `--compile` (1 round each), text search is level with production within noise, and its vectors
 can share a cache with the old ones. `/similar` in a mixed cache keeps a small
 bias, measured below.**
 
