@@ -396,6 +396,13 @@ notes at the bottom are amended in place. Open work is tracked separately in
   `/similar`, until the offset is shifted to match the target's mean length on
   held-out models. The front view changes for 30%.
 
+- [The view tower in TensorRT](docs/learnings/2026-12-22-the-view-tower-in-tensorrt.md)
+  — 1,002 models of embed-cache512 for drift and search, `sample60` on local
+  NVMe end to end. The 384 px view tower as an optional fp16 engine: **1.47x on
+  the forward**, 1.03x end to end by itself, because half the saving becomes
+  waiting for the render child. Vectors move a third as far as a re-render moves
+  them, but in one direction. The first run spends 25 s building.
+
 ## Evergreen notes
 
 - [Queries and filters](docs/learnings/queries-and-filters.md) — open-set

@@ -131,7 +131,7 @@ def _log(trt):
 def _build(path, load_model):
     import onnx  # noqa: F401 - torch's exporter needs it; fail before the load
 
-    print("view tower: building its TensorRT engine, about a minute, once per "
+    print("view tower: building its TensorRT engine, half a minute, once per "
           "GPU and TensorRT version ...", flush=True)
     start = time.monotonic()
     path.parent.mkdir(parents=True, exist_ok=True)

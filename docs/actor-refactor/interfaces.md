@@ -37,6 +37,8 @@ src/cache_checker.py route(): the admission decision
 src/poser.py         ensemble + continuations + arbiter calls
 src/arbiter.py       windowed ThreadPoolExecutor wrapper
 src/embedder.py      SigLIP; the only module that owns torch models
+src/trt_engine.py    the view tower as a TensorRT engine: optional, built on
+                     first use, None when it cannot be had
 src/query.py         view pooling, robust z, ranking: the query path, numpy only
 src/collection.py    the loaded cache an API query answers against: matrix,
                      poses, scope resolution              [no torch, no open3d]
@@ -94,7 +96,8 @@ Two conventions, because both have already caused confusion between sessions:
 |---|---|---|---|
 | child side (`loader`, `renderer`, `render_child`) | open3d, PIL, numpy, `messages`, pose | **torch** | SigLIP lives in the parent; a torch import in the child costs VRAM and startup for nothing. **This binds `classify_stls.py` too** (wave 2, measured): `spawn` re-executes `__main__` in the child, so a module-scope torch import in the CLI would land in the render child — the CLI imports torch only inside function bodies. Since the eval-debt cleanup the CLI goes further and keeps open3d/numpy/PIL out of its module scope too (`pose` and `renderer` are imported inside `main`/`resolve_pose_vlm`), so `import classify_stls` adds 138 modules rather than 2605 |
 | `poser` | torch (one conversion), numpy, pose, PIL (contact sheet) | open3d renderer calls | the Poser consumes geometry *scores* (computed child-side) and tiles, never the mesh itself |
-| `embedder` | torch, transformers | — | the only owner of models |
+| `embedder` | torch, transformers, `trt_engine` | — | the only owner of models |
+| `trt_engine` | torch; **tensorrt and onnx only inside functions** | `embedder` | the two packages are optional, so importing this module must work without them. It never loads a checkpoint: `ViewTower` hands it a loader, called only to build |
 | `pose` | numpy, PIL, `identity`; **open3d only inside `up_axis_scores`** | torch, **any other `src/` module** | the standing rule, unchanged by the move: `pose` is the leaf both sides import (the child for `up_axis_scores`, the Poser for `combine_up`, `messages` for `Pose`), so it must depend on nothing in the pipeline. Living in `src/` makes it a sibling of its importers, not a peer that may import back. open3d is *deferred* because it was charging 2596 modules to every light consumer — `embed_store` → `cluster_models` loaded a rendering library to read `.npy` files. It qualifies under the signature-implies-dependency test above, and **only `up_axis_scores` does**: any new open3d user here must take a mesh, or the import moves to the caller and the rule is broken without the deferred import moving at all. `import src.pose` adds 196 modules, not 2596. `view_angles` and `rotation_to_z_up` moved here from `renderer` (2026-08-19) and are pure numpy — the second was two open3d calls (`Rx(π)` and Rodrigues) that never touched a mesh, so the rendering library was never the point; it keeps a table of the six exact matrices rather than computing them, because that function decides the pixels of every non-`+Z` render and Rodrigues lands ~5e-17 off in the entries that should be zero. The table was transcribed from open3d's construction, noise included, until the 2026-08-31 rebuild regenerated every embedding it had to stay bit-identical to (docs/cache-rebuild.md §1); `identity.RECIPE_VERSION` is what makes a change to it visible in the key now |
 | `identity` | stdlib only | **anything in `src/`, and any third-party import** | the deepest leaf: every cache keys on it (invariant 2), `pose` imports it, and a leaf below the leaf must cost nothing to import anywhere — parent, child, or a bare test |
 | `cachedir` | stdlib, `naming`, `identity` | **torch, open3d, numpy, PIL** | the CLI imports it at module scope, so the first row's `spawn` argument binds it too; and the read-only tools (`cluster_models.py`) must be able to find their way around a cache without loading a model. The rule binds this module's *callers*, not only its module scope: a deferred import still lands in whoever calls the function, so `add_cache_args` importing `--model`'s default from `embedder` put torch into `cluster_models.py` and `migrate_cache_keys.py` the moment they built a parser (836 modules, ~0.9 s — measured and fixed 2026-08-18). `DEFAULT_MODEL` lives in `identity` with `DEFAULT_ELEVATIONS` now, one copy on the stdlib side of the line, and nothing here imports outside the rule at any scope. `done` imports `view_config` from here rather than owning it, for the same reason |
@@ -478,6 +481,12 @@ the checkpoint itself, so poses do not move. Vectors in one space are
 interchangeable: `cachedir.cached_embeds` is the one lookup, asked by
 `cache_checker.route` and both `embed_store` loaders, and it accepts any
 `identity.same_space` name.
+
+On CUDA a `ViewTower` first asks `trt_engine.engine_for` for a TensorRT engine
+and runs torch if it gets None (not installed, or the build failed; one printed
+line either way). `--compile` never asks. The engine queues its work on its own
+CUDA stream and makes the caller's stream wait for it, so it launches
+asynchronously like a torch forward.
 
 Both methods block for the forward pass — in v1 that *is* the pipeline's
 pacing, and torch releases the GIL, so the child renders on. `--compile`
