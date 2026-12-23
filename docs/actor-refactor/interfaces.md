@@ -475,6 +475,13 @@ wraps `get_image_features` here and nowhere else. If instrumentation ever
 shows the parent starving the 4060, a queue goes in front of these two
 methods and nothing else changes.
 
+Pixels reach the forward through `Preprocessor`. At the tower's native size
+the processor is a function of one byte, so its own output becomes a 256-entry
+table: `upload` sends uint8 to the device, `look_up` returns the same
+`pixel_values` the processor would, bit for bit. Every other size or dtype,
+and any processor that fails the table's self-check, takes the processor's
+path. A forward with its own device-side resize can take `upload` alone.
+
 ### Done — the only writer, and the owner of retirement
 
 ```python

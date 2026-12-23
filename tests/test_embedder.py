@@ -40,7 +40,7 @@ import torch
 import src.embedder
 from src import pose
 from src.embedder import (DEFAULT_MODEL, JOIN_RESERVE, PROMPT_TEMPLATES,
-                          Embedder, count_tokens, load_siglip,
+                          Embedder, Preprocessor, count_tokens, load_siglip,
                           query_budget, text_seam)
 from src.messages import Embedded, EmbedTilesRequest, EmbedViews, TileEmbeds
 from src.pose import Pose
@@ -353,6 +353,78 @@ def test_views_batching_matches_whole_and_tiles_ignore_it(monkeypatch):
     assert proc.image_calls == [5]
 
 
+# --- the preprocessing table ------------------------------------------------
+
+class FakeImageProcessor:
+    """Native 16 px. `px_of(images)` stands in for the per-pixel maths."""
+    def __init__(self, px_of=lambda chw: chw / 127.5 - 1, extra=()):
+        self.image_processor = types.SimpleNamespace(size={"height": 16, "width": 16})
+        self.px_of, self.extra, self.calls = px_of, extra, 0
+
+    def __call__(self, images, return_tensors="pt"):
+        self.calls += 1
+        chw = torch.stack([torch.as_tensor(np.asarray(im)).permute(2, 0, 1)
+                           for im in images]).float().contiguous()
+        return FakeBatch(pixel_values=self.px_of(chw), **dict.fromkeys(self.extra))
+
+
+def _native(n, seed=0, px=16):
+    return list(np.random.default_rng(seed).integers(
+        0, 256, size=(n, px, px, 3), dtype=np.uint8))
+
+
+def test_images_the_table_does_not_cover_go_through_the_processor():
+    proc = FakeImageProcessor()
+    pre = Preprocessor(proc, "cpu")
+    good = _native(2)
+    proc.calls = 0
+    pre(good)
+    assert proc.calls == 0                               # the table's own path
+    for bad in (_native(2, px=8),                        # needs the resize
+                [im.astype(np.float32) for im in good],  # not a byte
+                [im[..., :1] for im in good]):           # not RGB
+        proc.calls = 0
+        got = pre(bad)["pixel_values"]
+        assert proc.calls == 1
+        assert torch.equal(got, proc(bad)["pixel_values"])
+    # one stray image takes its whole batch with it
+    assert pre.upload([good[0], good[1].astype(np.float32)]) is None
+
+
+@pytest.mark.parametrize("proc", [
+    # per-channel means, as CLIP's processor has
+    FakeImageProcessor(lambda chw: chw - torch.tensor([1., 2., 3.])[:, None, None]),
+    FakeImageProcessor(lambda chw: chw.roll(1, dims=-1)),
+    FakeImageProcessor(lambda chw: chw[..., 1:, 1:]),
+    FakeImageProcessor(extra=["pixel_attention_mask"]),
+    FakeProcessor(),                                     # states no size
+], ids=["channel", "neighbour", "crop", "extra-output", "no-size"])
+def test_a_processor_that_is_not_one_function_of_a_byte_gets_no_table(proc):
+    pre = Preprocessor(proc, "cpu")
+    assert pre.table is None and pre.upload(_native(1)) is None
+
+
+@pytest.mark.parametrize("name", [DEFAULT_MODEL, "google/siglip2-so400m-patch16-512"])
+def test_the_table_is_the_real_processors_output_exactly(name):
+    """Values, dtype and strides: given all three, the forward behind it cannot
+    tell which path ran. The strides are the part that looks optional."""
+    from PIL import Image
+    from transformers import AutoProcessor
+    try:
+        proc = AutoProcessor.from_pretrained(name, local_files_only=True)
+    except OSError:
+        pytest.skip(f"{name}'s processor is not in the local HF cache")
+    pre = Preprocessor(proc, "cpu")
+    px = proc.image_processor.size["height"]
+    images = _native(3, seed=5, px=px)
+    want = proc(images=images, return_tensors="pt")["pixel_values"]
+    for batch in (images, [Image.fromarray(im) for im in images]):
+        assert pre.upload(batch) is not None             # not the fallback
+        got = pre(batch)["pixel_values"]
+        assert got.dtype == want.dtype and got.stride() == want.stride()
+        assert torch.equal(got, want)
+
+
 # --- tier (b): real SigLIP on the 4060 --------------------------------------
 
 def test_the_real_tokenizers_budget_and_what_it_promises():
@@ -557,3 +629,18 @@ def test_gpu_parity_of_the_eval_rig_with_the_embedder():
     pil_diff = np.abs(pil_embeds - rig_embeds).max()
     print(f"PIL-input vs array-input max|diff| = {pil_diff:.3e}")
     assert np.allclose(pil_embeds, rig_embeds, rtol=0, atol=1e-3)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs the 4060")
+@pytest.mark.parametrize("compiled", [False, True], ids=["eager", "compile"])
+def test_gpu_the_table_moves_no_embedding(compiled):
+    """The cache's numbers, not the pixels': byte-identical through the forward
+    on both of the regimes a cache can be keyed under."""
+    emb = Embedder(["dragon"], compile_image_forward=compiled)
+    images = _native(8, seed=6, px=emb.preprocess.shape[0])
+    assert emb.preprocess.upload(images) is not None
+    looked_up = emb.embed_images(images)
+    emb.preprocess.table = None                          # the processor's path
+    assert emb.preprocess.upload(images) is None
+    assert torch.equal(emb.embed_images(images), looked_up)
