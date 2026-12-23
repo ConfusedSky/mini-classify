@@ -232,7 +232,7 @@ def fit(args):
         sys.exit(f"{path} exists: a refit takes a new recipe name (docstring)")
     save_file({"m": m, "s": s, "W": W.half().contiguous(), "b": b}, path, metadata={
         "tower": args.tower, "space": args.space, "ridge": f"{lam:g}",
-        "models": str(len(z["rel"]))})
+        "models": str(len(z["rel"])), "render_size": str(args.render_size)})
     print(f"wrote {path}")
     if args.unseen:
         u = load_features(args.unseen)
@@ -267,6 +267,9 @@ def main():
     p.add_argument("--train", required=True)
     p.add_argument("--unseen")
     p.add_argument("--recipe", required=True)
+    p.add_argument("--render-size", type=int, default=512,
+                   help="what the features were rendered at; the recipe refuses "
+                        "any other")
     p.add_argument("--space", default="google/siglip2-so400m-patch16-512")
     p.add_argument("--overwrite", action="store_true",
                    help="only before any cache holds this recipe's vectors")

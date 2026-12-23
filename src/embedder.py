@@ -160,7 +160,7 @@ class ViewTower(VisionTower):
     only has to learn the correction. Called like `Embedder.embed_images`, and
     returns the same thing."""
 
-    def __init__(self, model_name, device, compile_forward=False):
+    def __init__(self, model_name, device, compile_forward=False, render_size=None):
         from safetensors import safe_open
 
         space, recipe = split_model(model_name)
@@ -174,6 +174,11 @@ class ViewTower(VisionTower):
         if meta["space"] != space:
             raise ValueError(f"--model {model_name}: recipe {recipe!r} maps "
                              f"into {meta['space']}, not {space}")
+        # Another size would embed without complaint, through a head that was
+        # never fitted to it.
+        if render_size not in (None, int(meta["render_size"])):
+            raise ValueError(f"--model {model_name}: recipe {recipe!r} was fitted "
+                             f"at --render-size {meta['render_size']}, not {render_size}")
         super().__init__(meta["tower"], device, compile_forward)
 
     def __call__(self, images, batch=0) -> torch.Tensor:
@@ -326,7 +331,7 @@ class Embedder:
 
     def __init__(self, categories: Sequence[str], model_name: str = DEFAULT_MODEL,
                  device: str | None = None, compile_image_forward: bool = False,
-                 embed_batch: int = 0):
+                 embed_batch: int = 0, render_size: int | None = None):
         # The 4060 via CUDA; `load_siglip` picks the dtype off this.
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.model, self.processor = load_siglip(model_name, self.device)
@@ -339,7 +344,8 @@ class Embedder:
         # What embeds the classification views: the model's own tower, or the
         # recipe `model_name` carries after a "+". Pose tiles and text stay on
         # the model either way.
-        self.view_tower = (ViewTower(model_name, self.device, compile_image_forward)
+        self.view_tower = (ViewTower(model_name, self.device, compile_image_forward,
+                                     render_size)
                            if split_model(model_name)[1] else self.embed_images)
         # images per SigLIP call on the view path; 0 = whole list at once
         # (`--embed-batch`, default 0)

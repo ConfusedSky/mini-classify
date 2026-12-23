@@ -177,13 +177,8 @@ def mixing(cached, again, new, bank, seeds=20):
             text.append((half[o[:10]].mean(0) - half[ref[:10]].mean(0)).mean())
             if k >= 5:
                 continue
-            # /similar: pooled over both models' views, as src.api does it
-            near = np.empty((len(m), len(m)))
-            for i in range(len(m)):
-                near[:, i] = query.pool_sims(query.score(m, m[i].T, "softmax"),
-                                             "softmax", axis=-1)
-            np.fill_diagonal(near, -1)
-            share = half[order_of(near)[:10]].mean(0)
+            alike = np.stack([near(m, i) for i in range(len(m))], 1)
+            share = half[order_of(alike)[:10]].mean(0)
             like_old.append(share[~half].mean())
             like_new.append(share[half].mean())
             lab = KMeans(10, n_init=10, random_state=0).fit(unit(m)).labels_
@@ -196,6 +191,43 @@ def mixing(cached, again, new, bank, seeds=20):
               f"{np.mean(like_old):.3f}, for a new one {np.mean(like_new):.3f}\n{'':19}"
               f"clusters (k=10): agreement with all-old {np.mean(ari):.2f}, old/new "
               f"imbalance chi2 {np.mean(lean):.1f} (10 expected by chance)")
+
+
+def near(index, i):
+    """/similar's scores for model `i`, pooled over both models' views as
+    `src.api` does it, itself last."""
+    s = query.pool_sims(query.score(index, index[i].T, "softmax"), "softmax", axis=-1)
+    s[i] = -1
+    return s
+
+
+def crowding(index, rows, again, new, n_queries=1500):
+    """A few new models among many old ones, the state a growing cache is in:
+    how many of the old models' /similar places the new ones hold. Sharper than
+    `mixing`, which only ranks the re-embedded models against each other."""
+    rows = rows[RNG.permutation(len(rows))[:max(len(rows) // 2, 150)]]
+    where = np.full(len(index), -1)
+    where[rows] = np.arange(len(rows))
+    old = np.flatnonzero(where < 0)
+    ask = RNG.choice(old, min(n_queries, len(old)), replace=False)
+    print(f"\n## {len(rows)} new models in an index of {len(index)}: /similar top-10 places")
+    held = {}
+    for name, v in (("cached", None), ("again (control)", again), ("new", new)):
+        m = index.copy()
+        if v is not None:
+            m[rows] = v[rows]
+        for who, qs in (("old", ask), ("new", rows)):
+            top = np.concatenate([order_of(near(m, i))[:10] for i in qs])
+            got = where[top]
+            held[name, who] = np.bincount(got[got >= 0], minlength=len(rows))
+    pick = RNG.integers(0, len(rows), (4000, len(rows)))
+    for who in ("old", "new"):
+        ref = held["again (control)", who]
+        for name in ("cached", "again (control)", "new"):
+            h = held[name, who]
+            lo, hi = np.percentile(h[pick].sum(1) / np.maximum(ref[pick].sum(1), 1), [2.5, 97.5])
+            print(f"  asked from {who} models: {name:16} {h.sum():5d} places, "
+                  f"{h.sum() / ref.sum():.3f} [{lo:.3f}, {hi:.3f}] of the control's")
 
 
 def main():
@@ -246,6 +278,7 @@ def main():
     scores(z["cached"], z["target"], new, bank)
     probes(z["cached"], z["target"], new, bank)
     mixing(z["cached"], z["target"], new, bank)
+    crowding(index, rows, arms["again (floor)"], arms["new"])
 
 
 if __name__ == "__main__":

@@ -573,7 +573,8 @@ def recipe(monkeypatch, tmp_path):
     save_file({"m": torch.zeros(DIM), "s": torch.ones(DIM),
                "W": torch.zeros(DIM, DIM).half(), "b": torch.arange(DIM).float()},
               tmp_path / "toy.safetensors",
-              metadata={"tower": "tower/384", "space": SPACE})
+              metadata={"tower": "tower/384", "space": SPACE,
+                        "render_size": "512"})
     monkeypatch.setattr(src.embedder, "WEIGHTS", tmp_path)
     proc, asked = FakeProcessor(), []
 
@@ -645,3 +646,10 @@ def test_a_recipe_that_cannot_answer_is_refused(recipe, name, why):
     own: the shapes match."""
     with pytest.raises(ValueError, match=why):
         Embedder(["dragon"], name, device="cpu")
+
+
+def test_a_recipe_refuses_a_render_size_it_was_not_fitted_at(recipe):
+    """At startup, where nothing has been written yet."""
+    Embedder(["dragon"], f"{SPACE}+toy", device="cpu", render_size=512)
+    with pytest.raises(ValueError, match="fitted at --render-size 512, not 384"):
+        Embedder(["dragon"], f"{SPACE}+toy", device="cpu", render_size=384)
