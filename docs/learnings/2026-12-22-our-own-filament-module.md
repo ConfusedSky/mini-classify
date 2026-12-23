@@ -98,11 +98,10 @@ it. Open3D gives no way to turn it off;
 decision for the next rebuild (OPEN_QUESTIONS, the dithering entry), not for
 this change.
 
-It is not the only carrier. PR #34 found that other meshes drawn before, with
-the frame count held, still move 0.53% of the pixels, and did not find out why.
-The module gives the same 0.53% (`eval/draw_history.py`, both renderers). It
-holds no hidden meshes and none of Open3D's state, so that carrier is inside
-Filament or the driver.
+The first frame of a process also leaves a mark, on the shadows (PR #34). The
+module carries it too: with other meshes drawn first and the frame count held,
+0.53% of its pixels move, as they do through Open3D (`eval/draw_history.py`). It
+has none of Open3D's state, so the mark is Filament's or the driver's.
 
 ## The scores are the same bits
 
