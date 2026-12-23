@@ -74,7 +74,9 @@ def plan_path(checkpoint, commit) -> Path:
 
 class Engine:
     """Called like the torch forward: fp16 pixels in, pooled output out, both on
-    the GPU, returning once the work is queued."""
+    the GPU, returning once the work is queued. It queues on the caller's CUDA
+    stream, so torch's own ordering covers it: `pixels` may be freed at once, and
+    an event the caller records afterwards waits for the engine."""
 
     def __init__(self, path):
         import tensorrt as trt
@@ -87,8 +89,6 @@ class Engine:
             raise RuntimeError(self._log.why("the engine did not load"))
         self.size = self._engine.get_tensor_shape("pixels")[-1]
         self._dim = self._engine.get_tensor_shape("pooled")[-1]
-        # On torch's default stream TensorRT blocks the caller to synchronise.
-        self._stream = torch.cuda.Stream()
 
     def __call__(self, pixels):
         return torch.cat([self._run(p) for p in pixels.split(MAX_BATCH)])
@@ -97,16 +97,11 @@ class Engine:
         pixels = pixels.contiguous()
         out = torch.empty((len(pixels), self._dim), dtype=torch.float16,
                           device=pixels.device)
-        caller = torch.cuda.current_stream()
-        self._stream.wait_stream(caller)
         self._context.set_input_shape("pixels", tuple(pixels.shape))
         self._context.set_tensor_address("pixels", pixels.data_ptr())
         self._context.set_tensor_address("pooled", out.data_ptr())
-        if not self._context.execute_async_v3(self._stream.cuda_stream):
+        if not self._context.execute_async_v3(torch.cuda.current_stream().cuda_stream):
             raise RuntimeError(self._log.why("the engine did not run"))
-        # Everything the caller queues from here waits for the engine. That
-        # includes whatever torch puts in `pixels`' memory once it is freed.
-        caller.wait_stream(self._stream)
         return out
 
 
@@ -164,7 +159,8 @@ def _build(path, load_model):
 
 def _blobs(n, size):
     """`n` smooth random images in [-1, 1]. Noise would not do: the tower sees
-    every noise image as nearly the same one, so mixed-up rows would pass."""
+    every noise image as nearly the same one, so mixed-up rows would pass. Two of
+    enough blobs are too alike as well; the GPU test checks these are not."""
     coarse = torch.rand((n, 3, 6, 6), generator=torch.Generator().manual_seed(0))
     return torch.nn.functional.interpolate(
         coarse * 2 - 1, (size, size), mode="bicubic").clamp(-1, 1)

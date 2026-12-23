@@ -23,7 +23,6 @@ import torch
 
 from src import trt_engine
 from src.embedder import VisionTower, ViewTower
-from src.identity import VIEW_RECIPES
 
 VIEWS = 8
 
@@ -43,8 +42,8 @@ def main():
     parser.add_argument("--renders", type=Path, required=True)
     parser.add_argument("--n", type=int, default=800, help="images for the drift")
     parser.add_argument("--rounds", type=int, default=5)
-    space, recipes = next(iter(VIEW_RECIPES.items()))
-    parser.add_argument("--model", default=f"{space}+{recipes[-1]}")
+    parser.add_argument("--model",
+                        default="google/siglip2-so400m-patch16-512+p16-384-h1")
     args = parser.parse_args()
 
     engine = ViewTower(args.model, "cuda")

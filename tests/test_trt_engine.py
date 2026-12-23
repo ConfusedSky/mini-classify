@@ -239,6 +239,12 @@ def test_the_engine_matches_torch_with_two_forwards_in_flight():
     assert isinstance(engine, trt_engine.Engine)
     eager = VisionTower("google/siglip2-so400m-patch16-384", "cuda").forward
 
+    # What `_build` checks with must tell rows apart, or it checks nothing.
+    checked = trt_engine._blobs(trt_engine.TUNED_BATCH, engine.size).half().cuda()
+    unit = torch.nn.functional.normalize(eager(checked).float(), dim=-1)
+    alike = (unit @ unit.T).fill_diagonal_(-1).max()
+    assert alike < trt_engine.MIN_COSINE
+
     pixels = trt_engine._blobs(40, engine.size).half().cuda()
     first, second = pixels[:20], pixels[20:]    # 20 also crosses MAX_BATCH
     alone = []
@@ -251,9 +257,9 @@ def test_the_engine_matches_torch_with_two_forwards_in_flight():
     # On the GPU already, so nothing waits in between, and each input is freed
     # with its forward still queued. The fill takes over that memory.
     a = engine(first.clone())
-    b = engine(second.clone())
     done = torch.cuda.Event()
     done.record()
-    assert not done.query()
+    b = engine(second.clone())
+    assert not done.query()         # the second launch did not wait for the first
     torch.full_like(first, 9)
     assert torch.equal(a, alone[0]) and torch.equal(b, alone[1])
