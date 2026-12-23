@@ -120,8 +120,9 @@ def tight_view_cams(R, verts, center, angles, fov_deg=FOV_DEG, margin=1.05):
 
     One orbit distance per (az, elev): back the camera off until the widest of
     |x|,|y| over every vertex just fits the frustum. `verts` and `center` are
-    the mesh as loaded, like `rotated_cams`' arguments; the cameras come back
-    in the frame R takes it to. A caller that overrides `fov_deg` must shoot at
+    the mesh as loaded, like `rotated_cams`' arguments, and R is a signed axis
+    permutation for the same reason; the cameras come back in the frame R takes
+    the mesh to. A caller that overrides `fov_deg` must shoot at
     that FOV too: a fit computed at one FOV and shot at another is wrong in
     whichever direction the two differ.
 
@@ -316,7 +317,7 @@ class Renderer:
     # --- rendering -----------------------------------------------------------
 
     def _shoot(self, cams) -> list[np.ndarray]:
-        """One image per (center, eye, up, sun), geometry as loaded. Arrays,
+        """One image per (center, eye, up, sun) of what is visible. Arrays,
         not PIL: arrays are what cross the boundary (data_structures.md)."""
         images = []
         for center, eye, up, sun in cams:

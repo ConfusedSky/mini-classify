@@ -202,7 +202,7 @@ against a scratch cache, not the project's entry point.
   different things first. Three carriers, only the second one fixed:
   the *number of frames* drawn (the dither draws from one generator per engine,
   and is most of the floor: files in reverse order move a view by a median
-  7e-04 in 1 − cosine); Open3D's *default far plane*, which remembers earlier
+  7e-04 in 1 − cosine, `sample60` through so400m at 512 px); Open3D's *default far plane*, which remembers earlier
   meshes and the last camera and drops cast shadows, and which `_shoot`
   replaces with its own; and *something smaller* that still depends on which
   meshes came before. Read any A/B against a reversed-order run of the baseline

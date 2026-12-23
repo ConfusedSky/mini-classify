@@ -254,9 +254,11 @@ def fit_by_projection(verts, center, angles, margin=1.05):
 def test_the_fit_equals_projecting_the_turned_mesh(up):
     """The fit never turns the mesh; it turns its directions back instead. So
     the oracle is the thing it avoids: rotate every vertex, then project. The
-    cloud is off-centre and lopsided, so a sign or a transpose error shows."""
+    cloud trails off to one side of each axis: R and its transpose differ by a
+    half turn, which a cloud with box corners fits equally well."""
     R = pose_mod.rotation_to_z_up(up)
-    verts = cloud(1, 2, 5) ** 3 + np.array([40.0, -7.0, 3.0])
+    verts = (np.random.default_rng(1).exponential(size=(2000, 3)) * (1, 2, 5)
+             + (40.0, -7.0, 3.0))
     center = (verts.min(0) + verts.max(0)) / 2
     angles = pose_mod.view_angles(8, [20.0, -20.0])
     turned = verts @ R.T
@@ -301,6 +303,22 @@ def test_views_fits_the_turned_mesh_not_the_mesh_as_loaded(rig):
     assert not np.allclose(z_up, y_up)
 
 
+def test_views_fits_every_vertex_of_a_large_mesh(rig):
+    """A fit over part of the mesh crops whatever the rest of it holds."""
+    verts = np.random.default_rng(2).uniform(-1, 1, (300_000, 3))
+    verts[:6] = 4 * np.vstack([np.eye(3), -np.eye(3)])
+    verts[-1] = (3.9, 3.9, 3.9)
+    mesh = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(verts),
+                                     o3d.utility.Vector3iVector([[0, 1, 2]]))
+    mesh.compute_vertex_normals()
+    r, _ = rig()
+    r.views(LoadedMesh(file=Path("/nowhere/big.stl"), mesh=mesh, nbytes=100), 1,
+            (0.0, 0.0, 1.0))
+    got = [np.linalg.norm(e - c) for _, c, e, _ in r._renderer.cams]
+    angles = pose_mod.view_angles(8, [20.0, -20.0])
+    assert np.allclose(got, fit_by_projection(verts, np.zeros(3), angles), rtol=1e-5)
+
+
 # --- the far plane -----------------------------------------------------------
 
 def test_every_shot_sets_its_own_far_plane(rig):
@@ -324,13 +342,16 @@ def test_every_shot_sets_its_own_far_plane(rig):
 
 @pytest.mark.parametrize("size", [(1, 1, 60), (60, 1, 1), (40, 40, 0.1), (1e-3,) * 3])
 def test_the_far_plane_clears_the_mesh(rig, size):
-    """The rig's worst cases are long, thin and lying along the view."""
+    """The rig's worst cases are long, thin and lying along the view. The upper
+    bound matters as much: a plane too far out drops cast shadows."""
     r, _ = rig()
     r.pose_tiles(lm(size=size), 1)
     r.views(None, 1, (0.0, 1.0, 0.0))
     reach = np.linalg.norm(size)                 # the whole diagonal, for slack
     for (_, center, eye, _), far in zip(r._renderer.cams, r._renderer.fars):
-        assert np.linalg.norm(eye - center) + reach < far
+        dist = np.linalg.norm(eye - center)
+        assert dist + reach < far < 30 * dist + 1
+        assert far > 1                           # past the near plane
 
 
 def test_the_pose_path_keeps_the_fixed_framing(rig):
@@ -380,6 +401,12 @@ def test_views_uploads_a_mesh_the_pose_pass_never_saw(rig):
     r, log = rig()
     assert len(r.views(lm(), 6, (0.0, 1.0, 0.0))) == 16
     assert [e for e in log if e[0] == "add"] == [("add", "m6")]
+
+
+def test_what_goes_up_is_the_tensor_mesh(rig):
+    r, _ = rig()
+    r.pose_tiles(lm(), 1)
+    assert isinstance(r._renderer.scene.uploaded["m1"], o3d.t.geometry.TriangleMesh)
 
 
 def test_views_after_the_upload_was_evicted_uploads_again(rig):

@@ -45,7 +45,7 @@ def render(labels):
 
     print(f"rendering {len(todo)} models x {len(AZIMUTHS)} views -> {DIR}")
     r = rig.rig(RENDER_PX, views=len(AZIMUTHS), elevations=(ELEVATION,))
-    # the rotation the pipeline makes: `Renderer.views` rotates a copy of the
+    # the rotation the pipeline makes: `Renderer.views` turns the
     # mesh by rotation_to_z_up(up), which is exactly what this page asserts
     assert [round(a, 6) for a, _ in view_angles(len(AZIMUTHS), [ELEVATION])] \
         == [round(float(np.deg2rad(a)), 6) for a in AZIMUTHS]

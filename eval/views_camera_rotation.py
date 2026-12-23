@@ -232,7 +232,7 @@ def main():
     verdict = "PASS" if not fails else f"FAIL ({len(fails)}/{n} differ)"
     cam_fails = sum(not row["camera_identical"] for row in rows)
     noibl_cam_fails = sum(not row["camera_identical"] for row in results["noibl"])
-    print(f"\nviews vs mesh.rotate, nopost, {n} model x up "
+    print(f"\nviews (tight fit, so FAIL is expected) vs mesh.rotate, nopost, {n} model x up "
           f"cases, {n_views} views each: {verdict}")
     print(f"  byte-identical to the reference: {identical}/{n}; "
           f"repeat-stable against itself: {n - len(unstable)}/{n}")

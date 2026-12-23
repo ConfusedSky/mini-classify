@@ -57,7 +57,7 @@ z + max(|x|, |y|) / t, where t is the tangent of half the field of view. That
 is the largest of four linear functions of the vertex, so the fit is one matmul
 with four directions per view, in chunks that stay in cache. Turning the
 directions back by the up-rotation saves turning the mesh. It takes a mean of
-12.9 ms on `sample60`. Float32 differs from float64 by at most 1.7e-07 of the
+18.8 ms on `sample60`, median 14.1. Float32 differs from float64 by at most 1.7e-07 of the
 distance.
 
 The sampled fit could crop. It missed the widest vertex by up to 5.4%, more
@@ -75,15 +75,31 @@ fit frames it whole.
 | main re-rendered against embed-cache512, pilot | 2,408 | 7.1e-04 | 1.9e-03 | 1.1e-02 |
 | this change against embed-cache512, pilot | 2,408 | 7.8e-04 | 2.5e-03 | 3.0e-02 |
 
-Re-rendering embed-cache512 with main moves it about as far as re-rendering it
-with this change. The tail is a little heavier here, p95 2.5e-03 against
-1.9e-03, and it comes from two places:
+Re-rendering embed-cache512 moves the typical view as far with main as with
+this change. The tail is heavier here. Of the 2,408 pilot views against the
+cache:
 
-- **The exact fit**, on meshes over 200k vertices. Putting the sampled fit back
-  takes the worst `Dragon wing` view from 9.8e-03 to 1.8e-03.
-- **Main's own instability**, for the 3.0e-02. That is one view of
-  `gorillarm1.stl`. Main draws it with or without its cast shadow depending on
-  what it drew before, and differs from itself by 3.2e-02 there.
+| | main | this change |
+|---|---|---|
+| p99 | 2.9e-03 | 4.8e-03 |
+| views over 5e-3 | 4 | 21 |
+| views over 1e-2 | 2 | 12 |
+| models with a view over 5e-3 | 3 | 11 |
+
+Where the 21 are:
+
+- **8 are every view of `gorillarm1.stl`**, at 1e-02 to 3e-02. The cache holds
+  it without its cast shadow, and the fixed far plane draws the shadow. Main
+  redrew it the cache's way in the pilot run, and moved by 3.2e-02 from itself
+  when it drew it twice in one process.
+- **9 are on meshes over 200k vertices**, where the exact fit changes the
+  framing. Two of them, on `32mm_Water3`, main moves as far. Putting the
+  sampled fit back takes the worst `Dragon wing` view, against main, from
+  9.8e-03 to 1.8e-03.
+- **4 are single views of smaller meshes.** Main moves `fat_cat_scaled` and
+  `FN2205AO10_TimePortal_11` about as far. `Damaged Beam (1)` follows the far
+  plane: 6.2e-03 against main as shipped, 3.6e-03 with Open3D's default, where
+  main moves 2.9e-03 on its own. `arm5` (5.1e-03) I did not look into.
 
 Retrieval does not see it. The pilot's 12 queries, scored against its cached
 judgments:
@@ -102,13 +118,25 @@ away a valid cache to buy a difference no query shows. The cost is that a cache
 grown from here on mixes sampled and exact framing. `docs/cache-rebuild.md`
 says so.
 
+### Do the stored poses still hold?
+
+The pose tiles moved too, through the tensor upload and the far plane, so this
+is a separate decision about `POSE_CACHE_VERSION`. **It stays at 4.**
+
 Pose picks: 60 of 60 the same as main on `sample60`, with 1 gate crossing. Main
 against itself in reverse order keeps 58, with 2 crossings.
 
 On the 201 poolable labels the ensemble gets **186 on main and 185 here**, with
 34 and 33 below the arbiter gate. One pick differs over all 219 labels:
 `32mm_Gate_L`, a tie on main (margin 0.0011) and here (0.0033), which the
-arbiter sees either way. The 183 quoted elsewhere is `eval/pose_baseline.py`'s
+arbiter sees either way. The gate crossing is `Concrete Chunk (2)`, wrong on
+both, whose margin goes from 0.358 to 0.492 and past the arbiter. Margins move
+by a median 2.8e-03 (p95 2.4e-02, max 1.3e-01). Reversing main's file order
+moves them by a median 2.0e-02 (p95 8.9e-02, max 3.2e-01, `sample60`), so a
+stored margin was never good to better than that, and re-posing the collection
+would not make it so.
+
+The 183 quoted elsewhere is `eval/pose_baseline.py`'s
 one azimuth per candidate; production draws two.
 
 
@@ -150,7 +178,7 @@ process per arm.
 
 One extra frame moves 44% of the pixels, nearly all by 1 or 2 levels: dither.
 Holding the frame count and changing the meshes still moves half a percent of
-them, a few by a lot. The fixed far plane halves that and does not end it, so
+them, a few by a lot. This change halves that and does not end it, so
 **something else in the scene also remembers earlier meshes**. What it is, is
 open (`OPEN_QUESTIONS.md`, #12).
 
