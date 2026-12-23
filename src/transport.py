@@ -18,8 +18,8 @@ class Transport(Protocol):
     def send(self, msg) -> None:        # blocks only if bounded and full
         ...
 
-    def recv_nowait(self):              # a message, or None if empty
-        ...
+    def recv_nowait(self):              # a message, or None if no whole
+        ...                             # one is in yet; never sleeps
 
     def recv(self, timeout=None):       # a message; None = no whole one in
         ...                             # time, and the next call carries on
@@ -58,8 +58,8 @@ class MpQueueTransport:
         return self.recv(timeout=0)
 
     def recv(self, timeout=None):
-        """`Queue.get` with a timeout that covers the whole message. `get` only
-        times the first byte and then reads the rest untimed, so a sender that
+        """`Queue.get` with a timeout that still holds partway through a message:
+        no bytes by the deadline is None. `get` only times the first byte and then reads the rest untimed, so a sender that
         dies or wedges partway through one, which the render child's 9 MB image
         stacks make likely, would hold the parent for ever and out of reach of
         its own liveness check. This reads the same frames `Connection` writes,

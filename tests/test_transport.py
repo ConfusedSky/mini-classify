@@ -28,7 +28,9 @@ def test_unbounded_send_recv_preserves_order():
 
 def test_recv_nowait_on_empty_returns_none():
     t = MpQueueTransport()
+    t0 = time.monotonic()
     assert t.recv_nowait() is None
+    assert time.monotonic() - t0 < 0.5, "the driver counts on this not to sleep"
 
 
 def test_recv_nowait_returns_message_when_present():

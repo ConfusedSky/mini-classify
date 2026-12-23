@@ -167,10 +167,11 @@ arrow above) and `done.on` (rows and retirement — not always both; the
 ```python
 class Transport(Protocol):            # src/transport.py
     def send(self, msg) -> None       # blocks only if bounded and full
-    def recv_nowait(self):            # a message, or None if empty
+    def recv_nowait(self):            # a message, or None if no whole one
+                                      # is in yet; never sleeps
     def recv(self, timeout=None):     # a message; None = no whole one in time.
-                                      # The timeout covers all of it, and a
-                                      # partial one is kept for the next call
+                                      # The timeout holds partway through one,
+                                      # which is kept for the next call
     def close(self) -> None           # drop: cancel_join_thread + close —
                                       # unflushed pickles are abandoned, so an
                                       # aborting parent cannot be held open by
