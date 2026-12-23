@@ -52,7 +52,7 @@ through it, they import from the module that owns it:
 | `classify_stls.pool_sims` | `src.query` (via `src.done` until 2026-08-19) |
 | `classify_stls.RENDER_FORMATS` and the camera/light constants | `src.renderer` |
 | `classify_stls.view_angles` / `rotation_to_z_up` | `src.pose` (via `src.renderer` until 2026-08-19) |
-| `classify_stls.read_binary_stl` / `load_mesh` | `src.loader` |
+| `classify_stls.read_binary_stl` / `load_mesh` | `src.loader` (`read_binary_stl`, `get`) |
 | `classify_stls.view_config` | `src.cachedir` |
 
 The point of the table is that each of those names has exactly one home, and a

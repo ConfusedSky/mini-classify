@@ -3,10 +3,8 @@ half of the child's Loader/Renderer seam (docs/actor-refactor/
 data_structures.md §Inside the child, interfaces.md §Render child).
 
 `get()` raises on malformed input; the child loop (`src/render_child.py`) is
-the boundary that converts exceptions to `Failure`. Extracted from
-`classify_stls.py` (`read_binary_stl`, `load_mesh`) so the child never
-imports the CLI module — child side imports open3d/PIL/numpy only, never
-torch (interfaces.md import-rule row 1).
+the boundary that converts exceptions to `Failure`. The child side imports
+open3d/PIL/numpy only, never torch (interfaces.md import-rule row 1).
 
 `read_binary_stl`: the file outvotes a lying header (commit bd6be81, for
 Materialise Magics files). The remaining guards — ASCII detection, the

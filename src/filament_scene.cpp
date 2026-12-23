@@ -255,6 +255,7 @@ void remove(Rig& rig, Mesh* mesh) {
 // for a mesh whose corners take their own triangle's.
 Mesh* add(Rig& rig, const float3* corners, const float3* normals, uint32_t n) {
     Engine& engine = *rig.engine;
+    if (n > UINT32_MAX / 3) throw Failed{"more triangles than an index buffer counts"};
     const uint32_t nv = 3 * n;
     // position, then tangent frame as a packed quaternion, then white. The UVs
     // read the white too: every texture is one pixel.

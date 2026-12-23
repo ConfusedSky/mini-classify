@@ -1,13 +1,16 @@
 """src/filament_scene.py: finding the module, and refusing one that does not
 belong to the installed Open3D. The pixels are the gpu test's, and the eval
 harnesses'."""
+import ctypes
 import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from src import filament_scene as fs
+from src.loader import LoadedMesh
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -58,6 +61,45 @@ def test_another_open3d_is_unavailable(monkeypatch):
         fs.open3d_dir()
 
 
+def test_what_crosses_into_the_module(monkeypatch):
+    """The layout `fs_shoot` reads: 13 doubles a shot, and a turn by rows."""
+    def read(pointer, count):
+        return list((ctypes.c_double * count).from_address(pointer))
+
+    class Library:
+        def fs_open(self, *args):
+            return 1
+
+        def fs_add(self, rig, corners, normals, n):
+            self.added = (normals, n)
+            return 2
+
+        def fs_shoot(self, rig, mesh, turn, fov, near, shots, n, pixels):
+            self.shot = (mesh, read(turn, 9), fov, near, read(shots, 13 * n), n)
+            return True
+
+        def fs_remove(self, rig, mesh):
+            return True
+
+    lib = Library()
+    monkeypatch.setattr(fs, "load", lambda: (lib, Path("/resources")))
+    scene = fs.FilamentScene(4, 0.7, 1.0, 1.0)
+    scene.add("a", LoadedMesh(Path("a.stl"), np.zeros((5, 3, 3), np.float32), 1))
+    assert lib.added == (None, 5)
+    scene.show("a")
+    scene.turn("a", np.arange(9.0).reshape(3, 3).T)     # not contiguous by rows
+    cams = [[np.arange(3.0) + 3 * i + 100 * k for i in range(4)] for k in range(2)]
+    images = scene.shoot(cams, [7.0, 8.0], 45.0)
+    mesh, turn, fov, near, shots, n = lib.shot
+    assert (mesh, fov, near, n) == (2, 45.0, fs.NEAR, 2)
+    assert turn == [0, 3, 6, 1, 4, 7, 2, 5, 8]
+    assert shots == [*range(12), 7, *range(100, 112), 8]
+    assert [im.shape for im in images] == [(4, 4, 3)] * 2
+    scene.remove("a")
+    with pytest.raises(KeyError):
+        scene.shoot(cams, [7.0, 8.0], 45.0)
+
+
 @pytest.mark.gpu
 def test_the_module_draws_what_open3d_draws():
     """Both scenes, each on its own engine in one process, over the pipeline's
@@ -68,6 +110,7 @@ def test_the_module_draws_what_open3d_draws():
         pytest.skip(str(e))
     code = """
 import os, sys
+from dataclasses import replace
 from pathlib import Path
 import numpy as np
 from src import loader
@@ -82,9 +125,15 @@ for name, kind in (('open3d', Open3DScene), ('', FilamentScene)):
     r = Renderer(cfg)
     alive.append(r)                 # collecting Open3D's takes EGL down with it
     assert isinstance(r.scene, kind)
+    meshes = [loader.get(f) for f in sorted(Path('test-stls').glob('*.stl'))]
+    # more corners than the first index buffer counts, while the others wait
+    one = meshes[0].tris
+    many = np.concatenate([one, np.tile(one / 1000, (1_100_000 // len(one), 1, 1))])
+    meshes.append(replace(meshes[0], tris=many, nbytes=many.nbytes))
     shots = []
-    for i, f in enumerate(sorted(Path('test-stls').glob('*.stl'))):
-        shots += [t for row in r.pose_tiles(loader.get(f), i) for t in row]
+    for i, m in enumerate(meshes):
+        shots += [t for row in r.pose_tiles(m, i) for t in row]
+    for i in range(len(meshes)):
         shots += r.views(None, i, (0.0, 1.0, 0.0))
     arms.append(np.array(shots))
 off = np.abs(arms[0].astype(int) - arms[1])

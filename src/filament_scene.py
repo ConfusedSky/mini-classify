@@ -132,7 +132,7 @@ class FilamentScene:
     def shoot(self, cams, fars, fov: float) -> list[np.ndarray]:
         shots = np.array([[*np.concatenate(cam), far] for cam, far in zip(cams, fars)],
                          np.float64)
-        images = np.empty((len(shots), self._size, self._size, 3), np.uint8)
+        images = np.zeros((len(shots), self._size, self._size, 3), np.uint8)
         if not self._lib.fs_shoot(self._rig, self._meshes[self._shown],
                                   self._turns[self._shown].ctypes.data, fov, NEAR,
                                   shots.ctypes.data, len(shots), images.ctypes.data):

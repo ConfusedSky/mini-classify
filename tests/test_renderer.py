@@ -546,11 +546,14 @@ def test_a_mesh_without_bounds_is_an_error_before_it_is_uploaded(rig, where, val
 
 # --- which scene -------------------------------------------------------------
 
-def test_without_the_module_open3d_draws_and_one_line_says_so(monkeypatch, capsys):
+@pytest.mark.parametrize("problem", [filament_scene.Unavailable, PermissionError,
+                                     AttributeError])
+def test_without_the_module_open3d_draws_and_one_line_says_so(
+        monkeypatch, capsys, problem):
     """The module is optional: no compiler, no build, or another Open3D must
     leave a renderer that works."""
     def unavailable(*args):
-        raise filament_scene.Unavailable("not built")
+        raise problem("not built")
     monkeypatch.delenv("MINI_RENDERER", raising=False)
     monkeypatch.setattr(filament_scene, "FilamentScene", unavailable)
     monkeypatch.setattr(renderer_mod, "make_offscreen", lambda size: FakeOffscreen([]))
