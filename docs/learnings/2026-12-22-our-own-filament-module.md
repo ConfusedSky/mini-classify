@@ -48,6 +48,17 @@ End to end that is 1.11x and no more, because the 4060 is the slower side here.
 The child is busy 17% of the time. It starts to pay when the parent gets
 faster, which is what the pull requests beside this one do.
 
+Merged with the five open pull requests that speed the parent up
+(`integration/idx5x` at 24fa3f0, 384 px view tower), where the child had become
+the slower side, it shows. `lib120`, balanced, two alternating rounds:
+
+| | load | geometry | pose tiles | views | child | busy | whole run, s/model |
+|---|---|---|---|---|---|---|---|
+| without | 60, 72 | 10, 10 | 147, 152 | 147, 151 | 364, 385 | 88%, 90% | 0.411, 0.429 |
+| with | 19, 23 | 17, 16 | 51, 53 | 91, 91 | 178, 184 | 54%, 55% | 0.328, 0.331 |
+
+That is 1.27x, and the 4060 is the slower side again (70% to 91% used).
+
 38 ms of the pose tiles' gain is numpy: `min(axis=0)` over the vertices is five
 times slower than one axis at a time (121 to 83 ms with nothing else changed).
 Sending all twelve pose tiles to Filament in one batch instead of six gained
