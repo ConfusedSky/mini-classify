@@ -282,7 +282,8 @@ own re-renders do, and pilot nDCG@20 does not move
 and the cache stays valid. The pose tiles moved less than main moves them in
 another file order, so `POSE_CACHE_VERSION` stays as well. A cache that grows across that date mixes both
 framings, mostly visible on meshes over 200k vertices, which the subsample
-could crop. A rebuild makes them one framing; nothing else has to be
+could crop. It also mixes shadows: Open3D's far plane had dropped some, and the
+fixed one draws them (`gorillarm1.stl` moves the most, up to 3e-02). A rebuild makes them one framing; nothing else has to be
 deleted for it.
 
 **Deviation from this section's text, recorded so it reads as chosen.** §6 says

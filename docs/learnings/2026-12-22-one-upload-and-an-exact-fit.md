@@ -191,10 +191,10 @@ differ in every earlier mesh, but changing them alike shows what matters:
 | one blank frame drawn first | **100 of 100** | 0 |
 
 So whatever is drawn first sets some state of the shadow pass, and nothing
-drawn later changes it. It has shown two values. Ten runs that differ only in
-their first mesh split 9 to 1: `AlchemyTable_Empty.stl`, the smallest at an
-extent of 6.6, gives one, and the other nine, from 15.2 to 112.6, give the
-other, byte for byte. Drawing `AlchemyTable_Empty` second changes nothing. The
+drawn later changes it. It has shown two values. Eleven runs that differ only in
+their first mesh split 10 to 1: `AlchemyTable_Empty.stl`, the smallest at an
+extent of 6.6, gives one, and the other ten, from 15.2 up to the largest, give
+the other, byte for byte. Drawing `AlchemyTable_Empty` second changes nothing. The
 extra frame in the table above is blank, so its larger pixel differences are
 this too. What the state is, I did not find.
 

@@ -317,7 +317,7 @@ terminates it. Conventions:
   world-fixed and this Open3D build cannot rotate it, so camera rotation
   changes what the fill illuminates and would shift embeddings under
   existing cache keys. The turn is a scene transform on the geometry the
-  pose pass uploaded (2026-12-22), so a mesh is uploaded once in its life;
+  pose pass uploaded (2026-12-22), so a mesh is uploaded once, unless it was evicted in between;
   one whose pose came from the cache is uploaded by `views` itself. `views`
   removes the geometry when it is done and leaves the host mesh resident,
   never turned. `pose_tiles` keeps the camera rotation: the

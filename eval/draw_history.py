@@ -12,7 +12,11 @@ belongs to the Filament engine and nothing resets it:
 
 Then `large` against `small` once more with one thing changed in both: a stage
 switched off, or a blank frame drawn before any mesh. Identical frames mean the
-change removed whatever carried the meshes' history.
+change removed whatever carried the history.
+
+`large` differs from `small` through the very first mesh, and in sample60 only
+the smallest is known to leave a mark on the shadows. On other --data the two
+can match and prove nothing.
 
   cd <checkout> && python <this file> [--data DIR]
 
