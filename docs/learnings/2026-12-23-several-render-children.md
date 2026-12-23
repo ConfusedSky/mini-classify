@@ -116,10 +116,10 @@ The real CLI on 16 files with three children, interrupted at the sixth forward:
 
 | | outcome |
 |---|---|
-| one child SIGKILLed, view forwards running | 1 error row, 15 finished on the remaining two |
+| one child SIGKILLed, view forwards running | no error row, 16 finished: it was between files, and the one it owed went to another child |
 | one child SIGKILLed, tile forwards running | 1 error row, 15 finished |
-| one child SIGSTOPped, `STALL_S` cut to 15 s | 1 error row, 15 finished, 15.1 s to the end of the run |
-| Ctrl-C to the process group | no error rows, finished files written, exit in 5.3 s, as with one child |
+| one child SIGSTOPped, `STALL_S` cut to 15 s | 1 error row, 15 finished, 15.4 s to the end of the run |
+| Ctrl-C to the process group | no error rows, finished files written, exit in 5.2 s, as with one child |
 | Ctrl-C twice | exit in 0.3 s, no error rows, rows and pose cache on disk |
 
 No run hung and no process was left behind. `tests/test_render_pool.py` repeats
