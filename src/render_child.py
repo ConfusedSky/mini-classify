@@ -74,9 +74,8 @@ def _handle(msg, renderer: Renderer):
         with stage("mesh-load"):                # the residency hit shows up as
             lm = loader.get(msg.file)           # a missing call, not a fast one
     with stage("view-render"):
-        views = renderer.views(lm, msg.index, msg.pose.up)  # up rotated into a
-                                                            # copy of the mesh
-    with stage("save-renders"):                             # (I11)
+        views = renderer.views(lm, msg.index, msg.pose.up)
+    with stage("save-renders"):
         renderer.save_renders(msg.file, views)  # child owns saving (Q2)
     if not msg.needs_embed:
         return Rendered(msg.file, msg.index)            # ack after save (K6)

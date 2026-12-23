@@ -700,19 +700,16 @@ spike resolved it to three resident meshes at 88% busy.
 ```python
 @dataclass
 class ResidentMesh:
-    mesh: o3d.geometry.TriangleMesh  # the host-side original, NEVER mutated —
-                                   # retaining it is what a residency hit
-                                   # saves (the parse+load); views() rotates
-                                   # a COPY of it (I11 resolution)
-    center: np.ndarray             # framing from _upload, kept to avoid recompute
-    radius: float
+    mesh: o3d.geometry.TriangleMesh  # host-side, NEVER mutated — retaining it
+                                   # is what saves the parse+load on a hit
+    center: np.ndarray             # of the mesh as loaded; both passes frame on it
+    radius: float                  # the pose tiles' orbit
     nbytes: int
     in_flight: bool                # awaiting a pose answer — exempt from eviction
-    uploaded: bool                 # the ORIGINAL is in the scene only if the
-                                   # pose path put it there; an embed-only
-                                   # visit uploads just its rotated copy (and
-                                   # removes it), so eviction must know
-                                   # whether there is scene geometry to drop
+    uploaded: bool                 # in the scene: from the first pass that
+                                   # shows it until views() consumes it, so
+                                   # eviction must know whether there is scene
+                                   # geometry to drop
 
 resident: OrderedDict[str, ResidentMesh]   # keyed by scene name
 budget_bytes: int
@@ -736,17 +733,14 @@ memory is tight). Without `Release`, those meshes are exempt from eviction
 for the process lifetime and `budget_bytes` cannot reclaim them.
 
 I11 is resolved against the camera rule (2026-08-17; the learnings entry
-"camera rotation and the world-fixed fill" has the numbers): `views()`
-rotates a copy of the resident mesh, uploads it for the visit, and removes
-it after — byte-identical to `mesh.rotate` across the full view set,
-which the camera path is not (the IBL fill is world-fixed and cannot be
-rotated in this Open3D build). What residency saves is the parse+load;
-the revisit pays the ~275 ms copy re-upload — which is the design the
-roundtrip spike actually measured (it rotated held meshes), so the 1.11×
-number carries over unchanged. A warm-pose file can therefore be resident
-with no scene geometry at all (`uploaded=False`): the pose path is the
-only thing that uploads the original, and `pose_tiles` keeps its
-camera-carried rotation (production parity; one upload, twelve tiles).
+"camera rotation and the world-fixed fill" has the numbers): the IBL fill is
+world-fixed and cannot be rotated in this Open3D build, so `views()` turns the
+geometry. Until 2026-12-22 it did that by rotating and uploading a copy; it now
+sets the scene transform of the geometry already there, so a residency hit
+saves the upload as well as the parse. `views()` removes the geometry when it
+is done, because the pipeline does not visit a file again after its views. A
+warm-pose file has no pose pass, and `views()` uploads it. `pose_tiles` keeps
+its camera-carried rotation (production parity; one upload, twelve tiles).
 
 ## Queues
 

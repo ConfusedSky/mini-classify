@@ -65,10 +65,6 @@ never pool `hard` into an accuracy.
   off (`gold_upright`, `tile_count`) since every recorded number was
   measured with it on. Until adopted, margin-adjacent analyses must quote
   the 2.7e-02 floor.
-- **Upload the mesh once in `render_up_candidate_tiles`.** It builds six
-  rotated copies and re-uploads each; the cost is geometry upload, not pixels
-  (3.74 s at 2048 px vs 3.33 s at 384 px on 1.8M triangles). Move the camera
-  instead.
 
 ## Open questions — genuinely unknown
 
@@ -425,6 +421,17 @@ never pool `hard` into an accuracy.
   arrangement, both pipelines are bit-reproducible: two identical runs agree on
   every byte, so the noise floor is exactly zero and the variable is the
   arrangement alone.
+
+  **Amended 2026-12-22**
+  ([one upload and an exact fit](docs/learnings/2026-12-22-one-upload-and-an-exact-fit.md)):
+  the carriers are named. The dither depends on how many frames came before, and
+  moves the typical view. Open3D's default far plane depended on earlier meshes
+  and dropped cast shadows; `Renderer._shoot` now sets its own. And the first
+  frame a process draws sets a state of the shadow pass that lasts. So
+  `set_post_processing(False)`, below and in the nondeterminism entry, is not
+  the whole fix: it leaves the first frame's mark. A blank frame at construction
+  removes that one (`eval/draw_history.py`) and is worth adding with it. Dither
+  is then what is left to decide about.
 
   ~~Cheapest honest fix is to warm the renderer the same way on both paths~~ —
   there are not two paths to equalise. A fix has to make the renderer's output
