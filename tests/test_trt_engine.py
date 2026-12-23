@@ -60,8 +60,15 @@ def test_an_engine_is_built_once_per_gpu_and_tensorrt_version(machine, builds):
     machine.gpu.name = "RTX 5090"
     third = _engine()
     trt_engine.engine_for(TOWER, "new weights", None)
-    assert len({first, second, third}) == 3
-    assert len(builds) == 4
+    assert len(set(builds)) == 4
+    assert [first, second, third] == builds[:3]
+
+
+@pytest.mark.parametrize("setting", ["BUILD", "MAX_BATCH", "TUNED_BATCH"])
+def test_a_setting_that_shapes_the_engine_is_in_its_name(machine, monkeypatch, setting):
+    before = trt_engine.plan_path(TOWER, "abc")
+    monkeypatch.setattr(trt_engine, setting, 99)
+    assert trt_engine.plan_path(TOWER, "abc") != before
 
 
 def test_without_tensorrt_it_says_how_to_install_it(monkeypatch, capsys):
@@ -82,7 +89,7 @@ def test_a_failure_is_one_message_and_no_engine(machine, builds, monkeypatch,
     assert _engine() is None
     said = capsys.readouterr().out
     assert said.count("\n") == 1
-    assert "eager torch" in said and "out of memory" in said
+    assert "view tower: torch" in said and "out of memory" in said
 
 
 def test_a_missing_exporter_fails_before_the_tower_loads(machine, monkeypatch,
@@ -125,12 +132,27 @@ def test_a_new_engine_replaces_the_towers_old_ones_and_no_others(machine, toolch
     assert set(new.parent.iterdir()) == {new, other}
 
 
-@pytest.mark.parametrize("wrong", [float("nan"), -1.0])
+def test_a_kept_engine_that_will_not_load_says_what_to_delete(machine, builds,
+                                                              monkeypatch, capsys):
+    path = _engine()
+    capsys.readouterr()
+
+    def torn(path):
+        raise RuntimeError("bad magic")
+
+    monkeypatch.setattr(trt_engine, "Engine", torn)
+    assert _engine() is None
+    said = capsys.readouterr().out
+    assert str(path) in said and "delete that file" in said
+
+
+@pytest.mark.parametrize("wrong", [lambda x: x * float("nan"), lambda x: x.flip(0)],
+                         ids=["overflow", "rows mixed up"])
 def test_an_engine_that_disagrees_with_torch_is_not_kept(machine, toolchain,
                                                          monkeypatch, capsys, wrong):
     """An fp16 overflow is NaN, and would be cached as every view's vector."""
     monkeypatch.setattr(trt_engine, "Engine",
-                        lambda path: lambda x: x.flatten(1) * wrong)
+                        lambda path: lambda x: wrong(x.flatten(1)))
     assert trt_engine.engine_for(TOWER, "abc", FakeTower) is None
     assert "does not match torch" in capsys.readouterr().out
     assert list(trt_engine.plan_path(TOWER, "abc").parent.iterdir()) == []
@@ -145,7 +167,8 @@ def tower(monkeypatch, tmp_path):
     from safetensors.torch import save_file
     save_file({"m": torch.zeros(3), "s": torch.ones(3),
                "W": torch.zeros(3, 3).half(), "b": torch.zeros(3)},
-              tmp_path / "toy.safetensors", metadata={"tower": TOWER, "space": "space"})
+              tmp_path / "toy.safetensors", metadata={"tower": TOWER, "space": "space",
+                                                     "render_size": "512"})
     monkeypatch.setattr(src.embedder, "WEIGHTS", tmp_path)
     monkeypatch.setitem(sys.modules, "transformers", types.SimpleNamespace(
         AutoConfig=types.SimpleNamespace(from_pretrained=lambda name, local_files_only:
@@ -173,7 +196,9 @@ def _engine_like(forward):
     return forward
 
 
-def test_the_engine_stands_in_for_the_torch_tower(tower, monkeypatch):
+@pytest.mark.parametrize("compiled", [False, True])
+def test_the_engine_stands_in_for_the_torch_tower(tower, monkeypatch, compiled):
+    """Under --compile too: that is how the real caches are built."""
     make, loads = tower
     asked = []
 
@@ -183,46 +208,52 @@ def test_the_engine_stands_in_for_the_torch_tower(tower, monkeypatch):
 
     monkeypatch.setattr(trt_engine, "engine_for", engine_for)
     view = np.broadcast_to(np.uint8([255, 0, 0]), (8, 8, 3))
-    got = make()([view, view])
+    got = make(compile_forward=compiled)([view, view])
     assert asked == [(TOWER, "abc")]
     assert not loads                            # its weights stay off the GPU
     want = torch.tensor([1., -1., -1.]) / 3 ** .5
     assert torch.allclose(got.float(), want.expand(2, 3), atol=1e-3)
 
 
-def test_torch_runs_when_there_is_no_engine_or_compile_asks_for_it(tower, monkeypatch):
+@pytest.mark.parametrize("compiled", [False, True])
+def test_torch_runs_when_there_is_no_engine(tower, monkeypatch, compiled):
     make, loads = tower
+    compiles = []
+    monkeypatch.setattr(torch, "compile", lambda m: compiles.append(m) or m)
     monkeypatch.setattr(trt_engine, "engine_for", lambda *a: None)
-    make()
+    make(compile_forward=compiled)
     assert loads == [TOWER]
-    # --compile names torch's own kernels in the cache key.
-    monkeypatch.setattr(trt_engine, "engine_for",
-                        lambda *a: pytest.fail("asked for an engine"))
-    make(compile_forward=True)
-    assert loads == [TOWER] * 2
+    assert len(compiles) == compiled
 
 
 # --- the real thing ----------------------------------------------------------
 
 @pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs the 4060")
+@torch.no_grad()
 def test_the_engine_matches_torch_with_two_forwards_in_flight():
     pytest.importorskip("tensorrt")
     pytest.importorskip("onnx")
     (space, (recipe, *_)), = VIEW_RECIPES.items()
-    fast = ViewTower(f"{space}+{recipe}", "cuda")
-    assert isinstance(fast.forward, trt_engine.Engine)
-    slow = ViewTower.__new__(ViewTower)
-    slow.device, slow.dtype, slow.head = fast.device, fast.dtype, fast.head
-    VisionTower._open(slow, "google/siglip2-so400m-patch16-384", False)
+    engine = ViewTower(f"{space}+{recipe}", "cuda").forward
+    assert isinstance(engine, trt_engine.Engine)
+    eager = VisionTower("google/siglip2-so400m-patch16-384", "cuda").forward
 
-    # Smooth blobs, not noise: closer to what a render looks like.
-    rng = np.random.default_rng(0)
-    small = torch.from_numpy(rng.uniform(0, 255, (40, 3, 6, 6))).float()
-    big = torch.nn.functional.interpolate(small, (512, 512), mode="bicubic")
-    images = list(big.clamp(0, 255).byte().permute(0, 2, 3, 1).numpy())
-    first, second = images[:20], images[20:]    # 20 also crosses MAX_BATCH
-    a, b = fast(first), fast(second)            # nothing waits in between
-    for got, views in ((a, first), (b, second)):
-        cosine = torch.cosine_similarity(got.float(), slow(views).float())
-        assert cosine.min() > 0.995
+    pixels = trt_engine._blobs(40, engine.size).half().cuda()
+    first, second = pixels[:20], pixels[20:]    # 20 also crosses MAX_BATCH
+    alone = []
+    for x in (first, second):
+        alone.append(engine(x))
+        torch.cuda.synchronize()
+        cosine = torch.cosine_similarity(alone[-1].float(), eager(x).float())
+        assert cosine.min() > trt_engine.MIN_COSINE
+
+    # On the GPU already, so nothing waits in between, and each input is freed
+    # with its forward still queued. The fill takes over that memory.
+    a = engine(first.clone())
+    b = engine(second.clone())
+    done = torch.cuda.Event()
+    done.record()
+    assert not done.query()
+    torch.full_like(first, 9)
+    assert torch.equal(a, alone[0]) and torch.equal(b, alone[1])

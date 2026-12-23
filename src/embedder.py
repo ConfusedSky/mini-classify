@@ -170,7 +170,8 @@ class ViewTower(VisionTower):
     returns the same thing.
 
     On a GPU the tower is a TensorRT engine when that is installed
-    (`trt_engine`), and torch otherwise. Both write under one cache key."""
+    (`trt_engine`), with or without `--compile`, and torch otherwise. Which one
+    ran is not in the cache key."""
 
     def __init__(self, model_name, device, compile_forward=False, render_size=None):
         from safetensors import safe_open
@@ -195,7 +196,7 @@ class ViewTower(VisionTower):
 
     def _open(self, checkpoint, compile_forward):
         engine = None
-        if self.device.startswith("cuda") and not compile_forward:
+        if self.device.startswith("cuda"):
             from transformers import AutoConfig
 
             config = _local_first(lambda local_only: AutoConfig.from_pretrained(

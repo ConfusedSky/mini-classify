@@ -33,7 +33,7 @@ TUNED_BATCH = 8     # the batch kernels are timed at; production's view count
 WORKSPACE = 1 << 30
 
 # Below this the build is wrong, not merely rounded differently.
-MIN_COSINE = 0.99
+MIN_COSINE = 0.995
 
 
 def engine_for(checkpoint, commit, load_model):
@@ -44,7 +44,7 @@ def engine_for(checkpoint, commit, load_model):
     try:
         import tensorrt  # noqa: F401 - the optional dependency itself
     except ImportError:
-        print(f"view tower: eager torch, TensorRT is not installed. It embeds "
+        print(f"view tower: torch, TensorRT is not installed. It embeds "
               f"views faster for 6.3 GB of disk: {INSTALL}")
         return None
     path = plan_path(checkpoint, commit)
@@ -53,8 +53,9 @@ def engine_for(checkpoint, commit, load_model):
             _build(path, load_model)
         engine = Engine(path)
     except Exception as e:
-        print(f"view tower: eager torch, no TensorRT engine at {path} "
-              f"({type(e).__name__}: {e})")
+        stale = "; delete that file to rebuild it" if path.exists() else ""
+        print(f"view tower: torch, no TensorRT engine at {path} "
+              f"({type(e).__name__}: {e}){stale}")
         return None
     print(f"view tower: TensorRT engine {path}")
     return engine
@@ -138,26 +139,35 @@ def _build(path, load_model):
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         model = load_model()
         size = model.config.image_size
-        noise = torch.rand((TUNED_BATCH, 3, size, size), device=model.device,
-                           generator=torch.Generator(model.device).manual_seed(0))
-        noise = (noise * 2 - 1).to(model.dtype)
-        want = model(pixel_values=noise).pooler_output.float()
-        _export(model, noise, f"{tmp}/tower.onnx")
+        images = _blobs(TUNED_BATCH, size).to(model.device, model.dtype)
+        want = model(pixel_values=images).pooler_output.float()
+        _export(model, images, f"{tmp}/tower.onnx")
         del model
         torch.cuda.empty_cache()        # TensorRT allocates outside torch's pool
 
         plan = Path(tmp) / "plan"
-        plan.write_bytes(_compile(f"{tmp}/tower.onnx", size))
-        got = Engine(plan)(noise).float()
-        cosine = torch.cosine_similarity(got, want).min().item()
+        with plan.open("wb") as f:
+            f.write(_compile(f"{tmp}/tower.onnx", size))
+            f.flush()
+            os.fsync(f.fileno())    # a torn file would never be rebuilt
+        engine = Engine(plan)
+        cosine = torch.cosine_similarity(engine(images).float(), want).min().item()
         if not cosine >= MIN_COSINE:    # NaN fails too
             raise RuntimeError(f"its output does not match torch's: cosine {cosine:.4f}")
         os.replace(plan, path)
     for old in path.parent.glob(f"{path.name.partition('@')[0]}@*.plan"):
         if old != path:
-            old.unlink()
+            old.unlink(missing_ok=True)     # another run may be building too
     print(f"view tower: built in {time.monotonic() - start:.0f} s, "
-          f"{path.stat().st_size / 1e6:.0f} MB")
+          f"{path.stat().st_size / 1e6:.0f} MB, cosine to torch {cosine:.4f}")
+
+
+def _blobs(n, size):
+    """`n` smooth random images in [-1, 1]. Noise would not do: the tower sees
+    every noise image as nearly the same one, so mixed-up rows would pass."""
+    coarse = torch.rand((n, 3, 6, 6), generator=torch.Generator().manual_seed(0))
+    return torch.nn.functional.interpolate(
+        coarse * 2 - 1, (size, size), mode="bicubic").clamp(-1, 1)
 
 
 class _Pooled(torch.nn.Module):
@@ -170,8 +180,9 @@ class _Pooled(torch.nn.Module):
 
 
 class _Fp32Norm(torch.nn.LayerNorm):
-    """torch's own fp16 LayerNorm accumulates in fp32. TensorRT computes in the
-    type the graph states, so the graph has to state it."""
+    """torch's own fp16 LayerNorm accumulates in fp32, and this states that in
+    the graph. It does not change how close the engine is to torch; the engine
+    is slightly faster with it."""
 
     def forward(self, x):
         return torch.nn.functional.layer_norm(
@@ -183,6 +194,7 @@ def _export(tower, pixels, path):
     for m in tower.modules():
         if type(m) is torch.nn.LayerNorm:
             m.__class__ = _Fp32Norm
+    assert any(isinstance(m, _Fp32Norm) for m in tower.modules())
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")     # tracer notes, on every first run
         # dynamo=False: the newer exporter needs onnxscript as well.
