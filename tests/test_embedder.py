@@ -121,6 +121,11 @@ def _tiles(n, seed=0):
     return rng.integers(0, 256, size=(n, 8, 8, 3), dtype=np.uint8)
 
 
+def _land(launched):
+    launched.wait()
+    return launched.message
+
+
 def _pose():
     return Pose(up=(0.0, 0.0, 1.0), confidence=0.9, source="geometry",
                 v=pose.POSE_CACHE_VERSION)
@@ -129,12 +134,12 @@ def _pose():
 def test_embed_tiles_contract(fake):
     emb, _ = fake
     req = EmbedTilesRequest(file=Path("m.stl"), index=7, tiles=_tiles(4))
-    out = emb.embed_tiles(req)
+    out = _land(emb.embed_tiles(req))
     assert isinstance(out, TileEmbeds)
     assert (out.file, out.index) == (req.file, req.index)
     assert isinstance(out.embeds, torch.Tensor)
     assert out.embeds.shape == (4, DIM)
-    assert out.embeds.dtype == torch.float16             # the model's dtype
+    assert out.embeds.dtype == torch.float32             # whatever the model's
     norms = out.embeds.float().norm(dim=-1)
     assert torch.allclose(norms, torch.ones(4), atol=5e-3)  # row-normalised
 
@@ -143,13 +148,13 @@ def test_embed_views_contract(fake):
     emb, _ = fake
     p = _pose()
     m = EmbedViews(file=Path("m.stl"), index=3, pose=p, views=list(_tiles(3, seed=1)))
-    out = emb.embed_views(m)
+    out = _land(emb.embed_views(m))
     assert isinstance(out, Embedded)
     assert (out.file, out.index) == (m.file, m.index)
     assert out.pose is p                                 # rides through untouched
     assert isinstance(out.embeds, torch.Tensor)
     assert out.embeds.shape == (3, DIM)
-    assert out.embeds.dtype == torch.float16
+    assert out.embeds.dtype == torch.float32
     norms = out.embeds.float().norm(dim=-1)
     assert torch.allclose(norms, torch.ones(3), atol=5e-3)
 
@@ -157,8 +162,9 @@ def test_embed_views_contract(fake):
 def test_order_preserved(fake):
     emb, _ = fake
     tiles = _tiles(3, seed=2)
-    fwd = emb.embed_tiles(EmbedTilesRequest(Path("a"), 0, tiles)).embeds
-    rev = emb.embed_tiles(EmbedTilesRequest(Path("a"), 0, tiles[::-1].copy())).embeds
+    fwd = _land(emb.embed_tiles(EmbedTilesRequest(Path("a"), 0, tiles))).embeds
+    rev = _land(emb.embed_tiles(
+        EmbedTilesRequest(Path("a"), 0, tiles[::-1].copy()))).embeds
     assert torch.equal(fwd.flip(0), rev)
     assert not torch.equal(fwd[0], fwd[1])               # distinct inputs, distinct rows
 
@@ -173,7 +179,7 @@ def test_text_embeds_shape_and_norm(fake):
     emb, _ = fake
     assert isinstance(emb.text_embeds, torch.Tensor)
     assert emb.text_embeds.shape == (2, DIM)             # one row per category
-    assert emb.text_embeds.dtype == torch.float16
+    assert emb.text_embeds.dtype == torch.float32
     norms = emb.text_embeds.float().norm(dim=-1)
     assert torch.allclose(norms, torch.ones(2), atol=5e-3)
 
@@ -337,12 +343,12 @@ def test_views_batching_matches_whole_and_tiles_ignore_it(monkeypatch):
     views = list(_tiles(5, seed=3))
     m = EmbedViews(Path("m.stl"), 0, _pose(), views)
     proc.image_calls.clear()
-    batched = emb.embed_views(m).embeds
+    batched = _land(emb.embed_views(m)).embeds
     assert proc.image_calls == [2, 2, 1]                 # --embed-batch honoured
 
     emb.embed_batch = 0
     proc.image_calls.clear()
-    whole = emb.embed_views(m).embeds
+    whole = _land(emb.embed_views(m)).embeds
     assert proc.image_calls == [5]                       # 0 = whole list at once
     assert torch.equal(batched, whole)                   # split changes nothing
 
@@ -505,7 +511,8 @@ def test_gpu_parity_of_the_eval_rig_with_the_embedder():
     # -- text binding: category embeddings and the numpy prompt banks came off
     #    the shared free functions, with this instance's model/processor/device
     old_text = embed_texts(emb.model, emb.processor, categories, emb.device)
-    assert old_text.dtype == emb.text_embeds.dtype == torch.float16
+    assert old_text.dtype == torch.float16
+    old_text = old_text.float().cpu()
     text_diff = (emb.text_embeds - old_text).abs().max().item()
     print(f"\ntext_embeds max|diff| = {text_diff:.3e}")
     assert torch.equal(emb.text_embeds, old_text)
@@ -532,22 +539,23 @@ def test_gpu_parity_of_the_eval_rig_with_the_embedder():
     assert isinstance(rig_embeds, np.ndarray)
     assert rig_embeds.dtype == np.float32                # .float().cpu().numpy()
 
-    out = emb.embed_tiles(EmbedTilesRequest(Path("m.stl"), 0, np.stack(arrays)))
-    assert out.embeds.dtype == torch.float16
-    assert out.embeds.device.type == "cuda"              # stays on device
-    tile_diff = np.abs(rig_embeds - out.embeds.float().cpu().numpy()).max()
+    # two forwards in flight, landed oldest first as the driver does: each
+    # reads its own result, not the one launched behind it
+    tiles = emb.embed_tiles(EmbedTilesRequest(Path("m.stl"), 0, np.stack(arrays)))
+    views = emb.embed_views(EmbedViews(Path("m.stl"), 0, _pose(), arrays[::-1]))
+    out, viewed = _land(tiles), _land(views)
+    assert out.embeds.dtype == torch.float32
+    assert out.embeds.is_pinned()    # else the copy ran at launch and the
+                                     # launch waited for the forward
+    tile_diff = np.abs(rig_embeds - out.embeds.numpy()).max()
     print(f"rig.embed vs embed_tiles max|diff| = {tile_diff:.3e}")
-    assert np.array_equal(rig_embeds, out.embeds.float().cpu().numpy())
-    norms = out.embeds.float().norm(dim=-1)
-    assert np.allclose(np.linalg.norm(rig_embeds, axis=-1), norms.cpu().numpy())
-    print(f"row norms: {norms.cpu().numpy()}")
+    assert np.array_equal(rig_embeds, out.embeds.numpy())
+    print(f"row norms: {out.embeds.norm(dim=-1).numpy()}")
 
     # -- views path + the .npy cache write stays byte-compatible with what a
     #    harness reads back, which is what makes a harness number comparable to
     #    a cached one
-    viewed = emb.embed_views(EmbedViews(Path("m.stl"), 0, _pose(), arrays))
-    assert torch.equal(viewed.embeds, out.embeds)
-    assert np.array_equal(viewed.embeds.float().cpu().numpy(), rig_embeds)
+    assert np.array_equal(viewed.embeds.numpy(), rig.embed(emb, arrays[::-1]))
 
     # -- harnesses hand PIL Images (they read cached tiles off disk) where the
     #    child sends arrays: the processor converts both to the same pixels, so

@@ -185,7 +185,8 @@ class EmbedTilesRequest:           # Poser → Embedder
 class TileEmbeds:                  # Embedder → Poser (back-edge)
     file: Path
     index: int
-    embeds: torch.Tensor           # on device; the Poser pulls it off the GPU
+    embeds: torch.Tensor           # on the host, filled once its Launched
+                                   # has been waited on
 ```
 
 ### Into `Done` — D5
@@ -206,8 +207,7 @@ class Embedded:                    # Embedder → Done: fresh embeddings to scor
     file: Path
     index: int
     pose: Pose
-    embeds: torch.Tensor           # stays on device: Done's scoring matmul
-                                   # against the text embeddings runs on the GPU
+    embeds: torch.Tensor           # on the host, as TileEmbeds'
 
 @dataclass(frozen=True)
 class Failure:                     # any stage → Done; becomes a RENDER_ERROR row
@@ -227,18 +227,13 @@ startup, read-only thereafter) and does the scoring — `pool_sims`, top-3,
 
 **The Embedder always returns `torch.Tensor`.** An earlier revision typed the
 two messages by consumer (`TileEmbeds` as numpy, `Embedded` as tensor); the
-uniform contract won: the Embedder returns what it computes, and conversion
-is the consumer's business. `Done` keeps the tensor on device for its
-`img_embeds @ text_embeds.T`; the **Poser** does the one
-`.float().cpu().numpy()` before handing tiles to the ensemble math. The torch
-import that requires lives in `src/poser.py` — `src/pose.py` itself stays
-torch-free, receiving plain arrays as it always has (siblings once the
-refactor moves it; the no-torch rule was never about the directory). Both
-messages live entirely in the parent process, so nothing here is ever
-pickled and transport plays no part in the choice. Nor is "on device" a
-residency claim for `Done` (R5): it still lands on numpy for
-`front_view_index` and the `.npy` cache write — the tensor stays put for the
-scoring matmul, not forever.
+uniform contract won. Since two forwards run at once it is a float32 tensor
+**on the host**, `text_embeds` included: the copy has to be queued behind its
+own forward at launch (interfaces.md §Embedder), so there is no device tensor
+left to hand on, and `Done`'s `img_embeds @ text_embeds.T` is a few views by a
+category list. `src/pose.py` stays torch-free, receiving plain arrays as it
+always has. Both messages live entirely in the parent process, so nothing here
+is ever pickled and transport plays no part in the choice.
 
 `Failure` is load-bearing, not a convenience: the Supervisor's
 `admitted − retired` counter only reaches zero if errors *retire* files
@@ -695,7 +690,8 @@ hit. What got cheap is only the parse (11–66 ms, numpy parser). The reason the
 structure can still be small is the access pattern, not the miss price: the
 only revisit in a run is the pose → embed round trip, it exists only on cold
 runs (a cached pose sends the file through in one pass), and the roundtrip
-spike resolved it to three resident meshes at 88% busy.
+spike resolved it to three resident meshes at 88% busy. (`WINDOW` is six since
+the parent holds `AHEAD` forwards itself; see the 2026-12-22 learnings entry.)
 
 ```python
 @dataclass
@@ -723,7 +719,8 @@ until under `budget_bytes`, matching the proposal's rule (an earlier draft
 said FIFO, which with a round trip in flight can drop exactly the mesh about
 to come back). `in_flight` entries are never evicted, which makes
 `budget_bytes` a *soft* bound: the hard worst case is the admission window ×
-the heaviest mesh (~450 MB at 3 × 150 MB) — this is the proposal's
+the heaviest mesh (5.0 GB of child RSS and 3.8 GB of GTT over twelve files of
+102 to 221 MB, 2026-12-22) — this is the proposal's
 residency-depth-follows-the-admission-window link, restored (D14).
 
 `in_flight` has **two** clears, and both are required (interfaces pass 3

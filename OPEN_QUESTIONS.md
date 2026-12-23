@@ -220,7 +220,8 @@ never pool `hard` into an accuracy.
   `UP_TILE_AZIMUTHS = 2`) on a 1.1B-param tower, the same one used for
   fine-grained category probes. Until 2026-10-22 the instrument reported only
   the async launch (~130 ms) for this stage, so `--instrument` tables between
-  the actor refactor and that date understate it ~5×. ~~1176 ms/model, 29.3% of
+  the actor refactor and that date understate it ~5×; since 2026-12-22 the
+  forward is in `gpu-wait`, shared with the views'. ~~1176 ms/model, 29.3% of
   wall~~ was the 2026-08-13 figure at 24 tiles on `patch14-384`. See LEARNINGS,
   "What posing costs, re-measured".
 
@@ -384,16 +385,6 @@ never pool `hard` into an accuracy.
 
 ## Structural questions
 
-- **`MpQueueTransport.recv(timeout)` is not bounded once a partial message is
-  in the pipe** (→ #26) (2026-08-18, found while diagnosing the untimed-join hang —
-  see the dated learnings entry). `_poll` succeeding only proves the *first*
-  bytes arrived; the read of the remainder has no deadline, so a writer that
-  dies mid-message leaves the parent blocked in `Connection._recv_bytes`, and
-  that wait sits in the drain, *upstream* of the join the hang fix bounded. It
-  needs a completed render to reach, so it cannot explain the observed stall,
-  but it is reachable on a long run. A proper fix is a length-prefixed read
-  with its own deadline — not a wrapper timeout, which would leave the
-  half-message in the pipe and desynchronise the stream.
 - **A wedged child still ends the run.** (→ #28) `fail_outstanding` sets
   `child_failed`, which stops the walk, so one wedge at model 500 of 1000
   retires the outstanding files and quits — now in ~250 s with durable caches

@@ -1,16 +1,16 @@
-"""Does the fp16 scoring matmul actually flip any classification?
+"""Did the fp16 scoring matmul actually flip any classification?
 
-The production scorer casts cached fp32 embeddings *down* to fp16 to multiply
-against the text embeddings on the GPU (`done.Done._score`), while
-the pose ensemble runs the same kind of matmul in fp32 numpy. torch.compile
+Until 2026-12-22 `done.Done._score` cast cached fp32 embeddings *down* to fp16
+to multiply against the text embeddings on the GPU, while the pose ensemble ran
+the same kind of matmul in fp32 numpy. torch.compile
 was disqualified because its embedding drift (max 7.3-9.8e-04) matched the
 closest observed top-1 margin (9e-04, 128 renders, 0 flips) — but that was a
 sample, and the fp16 cast is a perturbation of the same order applied to every
 model on every run. This harness scores every cached embedding both ways and
 counts what actually moves:
 
-  fp16-gpu   the production path, byte for byte: .to(device, fp16), matmul,
-             .float().cpu().numpy(), pool
+  fp16-gpu   how `Done` scored until 2026-12-22, byte for byte: .to(device,
+             fp16), matmul, .float().cpu().numpy(), pool. It is fp32-cpu now
   fp32-cpu   the same embeddings and text embeddings in fp32 numpy
   fp64-cpu   fp32 inputs, fp64 accumulation — shows whether fp32 is converged
 
@@ -20,7 +20,7 @@ margin (top1-top2) distribution, and how many models sit with a margin inside
 the drift band — the population a compile-scale perturbation could flip.
 
 No cache is written. Needs the GPU, and exits without one: the fp16 arm *is*
-the production path, and since 2026-08-28 `load_siglip` picks fp32 for a cpu
+the point, and since 2026-08-28 `load_siglip` picks fp32 for a cpu
 device (LEARNINGS, "fp16 on a CPU"), so on a GPU-less host both arms would be
 fp32 and this would report 0 flips as a measurement rather than as an absence.
 
@@ -77,7 +77,7 @@ def main():
     max_dsim = 0.0
     for f in files:
         e32 = np.load(f)
-        # production path, byte for byte
+        # the fp16 scorer, byte for byte
         e16 = torch.from_numpy(e32).to(device, dtype=text_embeds.dtype)
         vs16 = (e16 @ text_embeds.T).float().cpu().numpy()
         vs32 = e32 @ t32.T

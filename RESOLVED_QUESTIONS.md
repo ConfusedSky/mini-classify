@@ -93,6 +93,10 @@ this is the quick "what did we decide about X" index. A question graduates here
   is a thread pool of network calls, so no second model lands on the 4060.
 - **Dedup pass over the wave-1 `src/` modules** — done; keying helpers moved to
   `src/identity.py`, the AST sweep comes back empty, no cache invalidated.
+- **`MpQueueTransport.recv(timeout)` is not bounded once a partial message is in
+  the pipe** (#26) — it is now: the timeout still holds partway through a
+  message, and a partial one is kept for the next call.
+  [2026-12-22 keeping both sides fed](docs/learnings/2026-12-22-keeping-both-sides-fed.md)
 
 ## Decisions on scope
 
