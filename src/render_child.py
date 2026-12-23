@@ -45,7 +45,7 @@ from src import pose
 from src.messages import (ChildStages, EmbedRenderTask, EmbedViews, EndOfInput,
                           Failure, PoseRenderTask, PoseTiles, Release,
                           Rendered, RenderConfig)
-from src.renderer import Renderer
+from src.renderer import UP_TILE_AZIMUTHS, Renderer
 from src.transport import Transport
 
 # recv wake-up period. Not a liveness mechanism — EndOfInput is what ends the
@@ -53,20 +53,29 @@ from src.transport import Transport
 RECV_TIMEOUT_S = 1.0
 
 
-def _handle(msg, renderer: Renderer):
+def _handle(msg, renderer: Renderer, recipe: pose.TileRecipe | None):
     """One task -> its one result. Raises on failure; the loop converts."""
     if isinstance(msg, PoseRenderTask):
-        with stage("mesh-load"):
-            lm = loader.get(msg.file)
-        with stage("pose-geometry"):
-            geo_scores = pose.up_axis_scores(lm.mesh)  # the mesh never crosses
-        with stage("pose-render"):                     # the boundary, so its
-            tiles = renderer.pose_tiles(lm, msg.index)  # geometry evidence must
+        lm, geo_scores, candidates = None, None, msg.candidates
+        first = candidates is None
+        if first or not renderer.is_resident(msg.index):
+            with stage("mesh-load"):
+                lm = loader.get(msg.file)
+        if first:
+            with stage("pose-geometry"):
+                # the mesh never crosses the boundary, so its evidence must
+                geo_scores = pose.up_axis_scores(lm.mesh)
+            candidates = (pose.tile_candidates(geo_scores) if recipe
+                          else range(len(pose.UP_CANDIDATES)))
+        with stage("pose-render"):
+            tiles = renderer.pose_tiles(
+                lm, msg.index, candidates=candidates,
+                n_az=recipe.azimuths if recipe else UP_TILE_AZIMUTHS)
         # force_escalate is echoed, never acted on: the child renders the same
         # tiles either way, and it is the Poser's decision the flag belongs to
         # — this is the only path from `route` to the Poser (2026-08-31).
-        return PoseTiles(msg.file, msg.index, geo_scores, tiles,
-                         msg.force_escalate)
+        return PoseTiles(msg.file, msg.index, geo_scores,
+                         dict(zip(candidates, tiles)), msg.force_escalate)
     # EmbedRenderTask. The pose->embed revisit is the residency win: a
     # resident mesh needs no re-parse, so loader.get runs only on a miss.
     lm = None
@@ -101,6 +110,7 @@ def run_child(tasks: Transport, results: Transport, cfg: RenderConfig) -> None:
         # (instrument.py), and the child's totals go home on EndOfInput
         instrument.enable(cfg.instrument_path, sample=False)
     renderer = Renderer(cfg)
+    recipe = cfg.tile_recipe
     while True:
         msg = tasks.recv(timeout=RECV_TIMEOUT_S)
         if msg is None:                         # nothing arrived, not the end:
@@ -122,7 +132,7 @@ def run_child(tasks: Transport, results: Transport, cfg: RenderConfig) -> None:
         if not isinstance(msg, (PoseRenderTask, EmbedRenderTask)):
             raise TypeError(f"unknown message on tasks: {type(msg).__name__}")
         try:                                    # every exception between recv
-            out = _handle(msg, renderer)        # and send becomes Failure —
+            out = _handle(msg, renderer, recipe)   # and send becomes Failure —
         except Exception as e:                  # one bad mesh must not end
             out = Failure(msg.file, msg.index, str(e))  # the run
         results.send(out)                       # exactly one result per task

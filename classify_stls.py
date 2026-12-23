@@ -35,8 +35,9 @@ test_categories.py default from that file, so cache-identity flags (and the
 input directory) only have to be typed once, here.
 
 Meshes are stood upright first, from three tiers of evidence: flat print-base
-geometry with a confidence ratio, a SigLIP vote over the six up-candidate tiles
-(the two averaged, always), and a VLM arbitrating low-confidence cases
+geometry with a confidence ratio, a SigLIP vote over tiles of the ups that
+could still win (none when geometry is decisive, all six when the vote is close
+or the tower is uncalibrated), and a VLM arbitrating low-confidence cases
 (--pose-vlm). The front-facing view index is recorded per file (front_view
 column) so downstream tools can show the render that actually faces the viewer,
 and resolved poses persist in <cache-dir>/pose-cache.json.
@@ -511,6 +512,10 @@ def main():
     done = Done(Admission(), embedder.text_embeds, ctx, tasks,
                 categories=categories, front_embeds=embedder.front_T,
                 back_embeds=embedder.back_T)
+    recipe = pose.tile_recipe(args.model, args.render_size)
+    if recipe is None and args.up_axis == "auto":
+        print(f"no pose tile recipe for {args.model} at {args.render_size} px: "
+              f"sweeping all six ups per model, which is slower")
     arbiter = Arbiter(workers=args.arbiter_workers, wrap=driver.instrumented,
                       min_interval=args.arbiter_min_interval)
     poser = Poser(embedder.up_T, embedder.down_T, arbiter, done.record_pose,
@@ -523,7 +528,8 @@ def main():
                             # copy is a unique temp name per call, unlinked
                             # after the CLI reads it (review, 2026-08-20)
                             sheet_path=(lambda f: rdir / f"{render_key(f, root)}_pose.png")
-                                       if rdir else None))
+                                       if rdir else None),
+                  recipe=recipe)
     child = driver.spawn_render_child(tasks, results, RenderConfig(
         render_size=args.render_size, views=args.views,
         elevations=tuple(args.elevations), save_renders_dir=rdir,
@@ -532,7 +538,7 @@ def main():
         # the child times its own stages under --instrument and ships the
         # totals back on EndOfInput (F-7); without this the flag reports only
         # what the parent does, which since the refactor is mostly waiting
-        instrument_path=args.instrument))
+        instrument_path=args.instrument, tile_recipe=recipe))
     # The manifest goes here: after everything that can die pre-flight — the
     # model load and the child spawn included — and before the first entry can
     # land. Both neighbouring placements have been wrong in production, on the

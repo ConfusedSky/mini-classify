@@ -415,6 +415,20 @@ notes at the bottom are amended in place. Open work is tracked separately in
   scores in fp32 on the CPU, `--instrument` gained
   `gpu-wait`, and `pose-embed` no longer includes the forward.
 
+- [Only tile the ups that can win](docs/learnings/2026-12-22-only-tile-the-ups-that-can-win.md)
+  — whole-checkout runs into scratch caches, internal NVMe, `performance`
+  profile, arbiter off. **A cold index runs 1.72× faster on sample60 and 1.57×
+  on lib120**: geometry decides alone when it leads clearly, otherwise +Z, +Y
+  and what geometry argues for get one tile at 384 px, and the rest only when
+  that vote is unsure. 190/201 on the poolable labels against main's 185
+  (+6 −1, p = 0.13, constants chosen on the same rows; 190 against 187 on a
+  second draw of the renders), rare axes 3/5 on both.
+  **Off the labels it is a tie**: a blind look at 78 moved picks went 20–20,
+  with 37 parts that have no upright. nDCG@20 unchanged.
+  Fewer models fall under the gate (17 against 37), but 6 wrong picks sit above
+  it against 4. Existing v4 poses stay answered. Margins no longer repeat
+  exactly between runs, and 2 of 110 near-tied picks flipped.
+
 ## Evergreen notes
 
 - [Queries and filters](docs/learnings/queries-and-filters.md) — open-set

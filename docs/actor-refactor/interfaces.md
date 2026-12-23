@@ -149,7 +149,9 @@ arrow above) and `done.on` (rows and retirement — not always both; the
                 embedder.embed_tiles
                      │ TileEmbeds
                      ▼
-                poser.on_tile_embeds ─┬─ Resolved ─▶ route(f, i) again — the
+                                      ┌─ PoseRenderTask(candidates) ▶ tasks.send
+                                      │             a second look, at most one
+                poser.on_tile_embeds ─┼─ Resolved ─▶ route(f, i) again — the
                                       │             pose store is warm now, so
                                       │             the warm-.npy + redraw arms
                                       │             above apply (parity)
@@ -309,6 +311,13 @@ terminates it. Conventions:
   crosses with the tiles because the mesh does not; `force_escalate` is
   echoed off the task untouched, because the Poser reads it and the task
   never reaches the Poser.
+  * Under `RenderConfig.tile_recipe` (`pose.tile_recipe(model, render_size)`,
+    None for an uncalibrated pair) only `pose.tile_candidates(geo_scores)` get
+    a tile, which may be none of them; without a recipe all six do. `tiles` is
+    keyed by `UP_CANDIDATES` index either way, so a subset cannot be
+    misnumbered.
+  * A task with `candidates` set is the Poser's second look: those ups, from
+    the resident mesh, and `geo_scores=None` because the Poser has them.
 * `EmbedRenderTask` → `renderer.views(lm, index, pose.up)` (`index` because
   residency and `Release` key on it, invariant 2; `lm=None` on a resident
   hit) — **the geometry turns, never the camera** (I11 resolved
@@ -366,9 +375,10 @@ class Poser:
                                        # subtractions need membership, which is
                                        # why this is an exposed attribute and
                                        # not a bool predicate
-    def __init__(self, up_T, down_T, arbiter: Arbiter, record_pose, vlm_cfg): ...
-    def on_tiles(self, m: PoseTiles) -> EmbedTilesRequest
-    def on_tile_embeds(self, m: TileEmbeds) -> Resolved | None
+    def __init__(self, up_T, down_T, arbiter: Arbiter, record_pose, vlm_cfg,
+                 clock=monotonic, recipe=None): ...     # the render child's recipe
+    def on_tiles(self, m: PoseTiles) -> EmbedTilesRequest | PoseRenderTask | Resolved | None
+    def on_tile_embeds(self, m: TileEmbeds) -> PoseRenderTask | Resolved | None
     def poll(self) -> list[Resolved | Failure]                    # J3; O5
     def fold_done(self) -> int         # abort step 1: fold every ALREADY-resolved
                                        # future. No wait, so no exposure. What it
@@ -387,9 +397,18 @@ class Poser:
                                        # abort's closing line, when non-zero
 ```
 
-* `on_tiles` stashes `(geo_scores, tiles-grid)` keyed by index and returns
-  the embed request — it cannot finish without the Embedder.
-* `on_tile_embeds` runs `upright_scores` → `combine_up`, records
+* `on_tiles` stashes a `Look` (geometry scores, tiles and upright scores by
+  candidate) keyed by index and returns the embed request — it cannot finish
+  without the Embedder. A `PoseTiles` with no tiles means geometry decided, so
+  it resolves on the spot, recording geometry's own lead as the margin (never
+  None, which `pose_is_sufficient` reads as a miss).
+* **A second look.** Under a recipe, a first vote under `MARGIN_THRESHOLD`, or
+  a file about to go to the arbiter, returns a `PoseRenderTask` for the ups not
+  yet tiled instead of a pose. The file stays admitted and owed by the child,
+  the vote is retaken over all six, and the arbiter's sheet is always six tiles
+  in `UP_CANDIDATES` order. There is no third look: nothing is left unseen.
+* `on_tile_embeds` runs `upright_scores` → `combine_tiled` (or
+  `combine_up` without a recipe), records
   the resolved `Pose` through `record_pose` — **`Done`'s write API, not a
   dict reference** (I9) — and returns `Resolved(file, index)`, or `None`
   having parked the file on a submitted arbiter `Future` (Q1 of the
@@ -765,10 +784,15 @@ def drain(block):                   # driver state is written as drv.* (O1): an
         try:
             match m:
                 case PoseTiles():
-                    drv.launched.append(embedder.embed_tiles(poser.on_tiles(m)))
+                    out = poser.on_tiles(m)
+                    if isinstance(out, EmbedTilesRequest): # not if geometry decided
+                        drv.launched.append(embedder.embed_tiles(out))
+                    else: dispatch(out)                    # nothing to land
                 case EmbedViews():
                     drv.launched.append(embedder.embed_views(m))
-                case Rendered() | Failure(): done.on(m)
+                case Rendered():             done.on(m)
+                case Failure():              done.on(m); poser.drop(m.index)
+                                             # a failed second look has a stash
         except Exception as e:
             done.on(Failure(m.file, m.index, str(e)))      # retire, never crash
             poser.drop(m.index)                            # and unpin its tiles
@@ -836,7 +860,10 @@ driver          child                poser          embedder   arbiter    done
   │                                  │ on_tiles: stash
   │                                  ├─EmbedTilesRequest─▶│ forward
   │                                  │◀────TileEmbeds─────┤
-  │                                  │ combine_up → margin < gate
+  │                                  │ combine_tiled → margin < gate
+  │◀─PoseRenderTask(the ups not tiled)┤   (a second lap of the lines above,
+  │                                  │    skipped when all six were tiled)
+  │                                  │ combine_tiled over six → margin < gate
   │                                  ├──record_pose──────────────────────────▶│
   │                                  ├─────submit(sheet call)────▶│ (24s, async)
   │                                  │ parked[index]=Future       │

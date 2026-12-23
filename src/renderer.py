@@ -45,6 +45,7 @@ already in its memory. The CLI still reads `RENDER_FORMATS` for
 open3d-free (interfaces.md's import table).
 """
 from collections import OrderedDict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -79,7 +80,8 @@ UP_TILE_ELEVATION = 20.0  # pose contact sheet: fixed, independent of --elevatio
 # at production pixels, halving the azimuths flips zero ensemble picks and
 # costs one extra escalation, for half of pose-embed — the run's largest GPU
 # item (eval/tile_count.py, LEARNINGS 2026-08-13). 1 is not safe: it breaks
-# three models including 32mm_Gate_L.
+# three models including 32mm_Gate_L. That is for the six-way sweep; a
+# calibrated tower uses `pose.TileRecipe.azimuths` instead.
 UP_TILE_AZIMUTHS = 2
 
 # Vertices per matmul in `tight_view_cams`: small enough that a chunk and its
@@ -339,23 +341,28 @@ class Renderer:
         all six candidates — and `views` deliberately does not use it (I11)."""
         return self._shoot(rotated_cams(R, center, radius, angles))
 
-    def pose_tiles(self, lm: LoadedMesh, index: int,
-                   n_az: int = UP_TILE_AZIMUTHS) -> list[list[np.ndarray]]:
-        """[6][n_az] tiles — each candidate up seen from `n_az` azimuths, one
-        upload total. Pins the mesh resident (`in_flight=True`): it is awaiting
-        a pose answer, and the pose->embed revisit is the one revisit residency
-        exists for.
+    def pose_tiles(self, lm: LoadedMesh | None, index: int,
+                   n_az: int = UP_TILE_AZIMUTHS,
+                   candidates: Sequence[int] = range(len(pose.UP_CANDIDATES)),
+                   ) -> list[list[np.ndarray]]:
+        """[candidate][n_az] tiles — each candidate up (all six by default)
+        seen from `n_az` azimuths, one upload total. Pins the mesh resident
+        (`in_flight=True`): it is awaiting a pose answer, and the pose->embed
+        revisit is the one revisit residency exists for. With no candidates it
+        only pins: `views` uploads its own rotated copy, so uploading the
+        original for nothing would be the whole cost.
 
-        `n_az` is production's `UP_TILE_AZIMUTHS` and the child never passes
-        anything else — it exists because the tile count is a *measured*
-        parameter (eval/tile_count.py sweeps 4/2/1) and the harness that sweeps
-        it must sweep the production call rather than a copy of it. The
-        azimuths are `view_angles(n_az, [UP_TILE_ELEVATION])`, so a smaller
-        n_az is an exact camera subset of a larger one."""
+        The azimuths are `view_angles(n_az, [UP_TILE_ELEVATION])`, so a smaller
+        n_az is an exact camera subset of a larger one, which is what lets
+        eval/tile_count.py sweep the count over one cached grid."""
+        if not candidates:
+            self._admit(lm, index, pin=True)
+            return []
         center, radius = self._show(lm, index, pin=True)
         angles = pose.view_angles(n_az, [UP_TILE_ELEVATION])
-        return [self._shoot_rotated(pose.rotation_to_z_up(up), center, radius, angles)
-                for up in pose.UP_CANDIDATES]
+        return [self._shoot_rotated(pose.rotation_to_z_up(pose.UP_CANDIDATES[i]),
+                                    center, radius, angles)
+                for i in candidates]
 
     def views(self, lm: LoadedMesh | None, index: int, up) -> list[np.ndarray]:
         """The classification views: cfg.views azimuths per elevation, with the

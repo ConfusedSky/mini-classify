@@ -65,6 +65,7 @@ from src.messages import (
     CacheContext,
     ChildStages,
     EmbedRenderTask,
+    EmbedTilesRequest,
     EmbedViews,
     Embedded,
     EndOfInput,
@@ -374,13 +375,21 @@ def run(cfg: DriverConfig) -> None:
                 match m:
                     case PoseTiles():
                         with stage("pose-embed"):
-                            drv.launched.append(
-                                embedder.embed_tiles(poser.on_tiles(m)))
+                            out = poser.on_tiles(m)
+                            if isinstance(out, EmbedTilesRequest):
+                                drv.launched.append(embedder.embed_tiles(out))
+                                out = None          # `land` decides
+                        if out is not None:         # geometry decided alone
+                            dispatch(out)
                     case EmbedViews():
                         with stage("embed"):
                             drv.launched.append(embedder.embed_views(m))
-                    case Rendered() | Failure():
+                    case Rendered():
                         done.on(m)
+                    case Failure():
+                        done.on(m)
+                        poser.drop(m.index)   # a failed second look leaves the
+                                              # first look's tiles stashed
                     case _:
                         raise TypeError(
                             f"unexpected message on results: {type(m).__name__}")
