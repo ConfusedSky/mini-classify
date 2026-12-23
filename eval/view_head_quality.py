@@ -210,7 +210,7 @@ def main():
 
     z = fvh.load_features(args.features)
     if args.ridge is not None:
-        new = fvh.cross_fit(z, args.ridge)
+        new, _ = fvh.cross_fit(z, args.ridge)
     else:
         from safetensors.torch import load_file
         from src.embedder import WEIGHTS, apply_head

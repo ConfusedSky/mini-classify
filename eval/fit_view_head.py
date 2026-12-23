@@ -13,8 +13,9 @@ towers on one set of pixels, so other pixels are a silent loss of accuracy.
        eval/fit_view_head.py features --cache-dir embed-cache512 --n 800 \\
            --out eval/out/view-head/library
 
-  2. Pick the ridge strength by held-out cosine, whole kits held out, then fit
-     on everything and write the weights. CPU, seconds.
+  2. Pick the ridge strength by held-out cosine, whole kits held out: the
+     strongest within `TOLERANCE` of the best. Then fit on everything and write
+     the weights. CPU, a minute.
 
        eval/fit_view_head.py fit --train eval/out/view-head/library \\
            --unseen eval/out/view-head/thingiverse --recipe p16-384-h2
@@ -45,6 +46,9 @@ from src.identity import split_model
 
 TOWER = "google/siglip2-so400m-patch16-384"
 LAMBDAS = (0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0)
+# Cosine is flat over a wide range of strengths, and within it a stronger ridge
+# mixes better with the vectors it stands in for (`view_head_quality.mixing`).
+TOLERANCE = 0.001
 FOLDS = 5
 SHARD = 25
 
@@ -158,21 +162,46 @@ def fit_head(p, t, lam):
     return m, s, torch.linalg.solve(z.T @ z + lam * len(z) * eye, z.T @ (d - b)), b
 
 
+def mean_length(v):
+    """How alike a set of unit vectors is: the length of their mean."""
+    return np.linalg.norm(v.reshape(-1, v.shape[-1]).mean(0))
+
+
 def cross_fit(z, lam):
-    """Every model's vectors from a head that never saw its kit."""
-    f, out = folds(z["rel"]), np.empty_like(z["target"])
+    """Every model's vectors from a head that never saw its kit, and the shift.
+
+    A regression guesses towards the mean, so its vectors are more alike than
+    the ones they stand in for, and in a cache holding both they crowd
+    `/similar`. `b - shift * mean` moves them back out until they are as alike
+    as the target's. Only held-out vectors show how far: on its own training
+    models a head hardly shrinks."""
+    f, parts = folds(z["rel"]), []
     for k in range(FOLDS):
-        head = fit_head(flat(z["pooled"][f != k]), flat(z["target"][f != k]), lam)
-        out[f == k] = apply_head(flat(z["pooled"][f == k]), *head).float() \
-            .numpy().reshape(out[f == k].shape)
-    return out
+        t = flat(z["target"][f != k])
+        parts.append((f == k, flat(z["pooled"][f == k]), t.mean(0),
+                      fit_head(flat(z["pooled"][f != k]), t, lam)))
+
+    def at(shift):
+        out = np.empty_like(z["target"])
+        for rows, p, mean, (m, s, W, b) in parts:
+            out[rows] = apply_head(p, m, s, W, b - shift * mean).float() \
+                .numpy().reshape(out[rows].shape)
+        return out
+
+    lo, hi = -0.2, 0.2
+    for _ in range(12):
+        mid = (lo + hi) / 2
+        alike = mean_length(at(mid)) > mean_length(z["target"])
+        lo, hi = (mid, hi) if alike else (lo, mid)
+    return at(mid), mid
 
 
 def report(name, v, t):
     c = (v * t).sum(-1)
     per_model = c.mean(1)
     print(f"  {name:22} cosine {c.mean():.4f}   worst 5% of models "
-          f"{np.percentile(per_model, 5):.4f}   worst {per_model.min():.4f}")
+          f"{np.percentile(per_model, 5):.4f}   worst {per_model.min():.4f}   "
+          f"mean length {mean_length(v):.4f}, target {mean_length(t):.4f}")
     return c.mean()
 
 
@@ -186,14 +215,17 @@ def fit(args):
     report("production cache", z["cached"], z["target"])
     raw = z["pooled"] / np.linalg.norm(z["pooled"], axis=-1, keepdims=True)
     report("no head", raw, z["target"])
-    report("offset only", cross_fit(z, None), z["target"])
-    scores = {lam: report(f"ridge {lam:g}", cross_fit(z, lam), z["target"])
-              for lam in LAMBDAS}
-    lam = max(scores, key=scores.get)
-    print(f"chosen: ridge {lam:g}")
+    report("offset only", cross_fit(z, None)[0], z["target"])
+    scores, shifts = {}, {}
+    for lam in LAMBDAS:
+        v, shifts[lam] = cross_fit(z, lam)
+        scores[lam] = report(f"ridge {lam:g}", v, z["target"])
+    lam = max(k for k in LAMBDAS if scores[k] >= max(scores.values()) - TOLERANCE)
+    print(f"chosen: ridge {lam:g}, shift {shifts[lam]:.4f}")
 
-    head = fit_head(flat(z["pooled"]), flat(z["target"]), lam)
-    m, s, W, b = (x.float() for x in head)
+    t = flat(z["target"])
+    m, s, W, b = fit_head(flat(z["pooled"]), t, lam)
+    m, s, W, b = (x.float() for x in (m, s, W, b - shifts[lam] * t.mean(0)))
     WEIGHTS.mkdir(exist_ok=True)
     path = WEIGHTS / f"{args.recipe}.safetensors"
     if path.exists() and not args.overwrite:
