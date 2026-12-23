@@ -463,6 +463,14 @@ notes at the bottom are amended in place. Open work is tracked separately in
   (pilot nDCG@20 0.867 against 0.872). **A fixed number of blanks costs the thin models most;
   a floor on the patches kept in all gives it back.**
 
+- [Seven indexing changes together](docs/learnings/2026-12-23-the-index-5x-stack.md)
+  — `lib120`, internal NVMe, `balanced`, arbiter off, cold scratch caches. **The
+  whole stack indexes 6.2–6.6x faster than 9f63610 with `+p16-384-k352-h1`, and
+  4.7–4.9x with `+p16-384-h1`**; a short `--compile` run gains 4.6x, because the
+  compile costs 11 s each time. Labels 190/201 against 185, pilot nDCG@20 0.856
+  against 0.867 (0.867 against 0.875 with unjudged results dropped), from twelve
+  queries a vision model judged and no person did.
+
 ## Evergreen notes
 
 - [Queries and filters](docs/learnings/queries-and-filters.md) — open-set
