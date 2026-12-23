@@ -70,7 +70,8 @@ peaks at 3,938 MiB of VRAM. The engine is stored per machine, in
 `~/.cache/mini-classify/tensorrt/` (861 MB), and rebuilt when the GPU, the
 TensorRT version, the checkpoint's commit or `trt_engine.BUILD` changes. The old
 file is deleted, so two environments with different TensorRT versions that take
-turns on one machine rebuild at every turn.
+turns on one machine rebuild at every turn. A build that fails is tried again at
+the next start, because the cause can be another process holding the VRAM.
 
 The first run gets that back after about **450 models** where the engine saves
 about 61 ms a model (the first row above), and after about 600 at the 46 ms of the
@@ -95,8 +96,9 @@ view. On the same pixels torch and the engine each repeat themselves bit for bit
 and so does a fresh build of the engine on the same GPU and TensorRT version.
 Whole reruns do so mostly: of seven pairs, three torch and one engine pair were
 identical, and in the worst eager one 15 of 60 models moved, by up to 2.3e-03.
-Why is not established. One pair under `--compile` differed in every view, by
-4.1e-06 at most.
+Why is not established. In the other engine pair 2 of 110 models moved, by up to
+9.7e-04. One torch pair under `--compile` differed in every view, by 4.1e-06 at
+most.
 Whether two GPUs or versions agree is not known. For scale: the recipe's own
 vectors sit 1.4e-02 from the cached 512 px ones they share a cache with.
 

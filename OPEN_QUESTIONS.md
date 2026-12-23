@@ -351,8 +351,8 @@ never pool `hard` into an accuracy.
   drift of similar size, before a cache could mix recipes. For sharing: the
   engine moves a view as far as another draw order does, less than half as far as
   a fresh render, and a run that cannot build the engine falls back to torch and
-  finds every vector. Against: a torch rerun moves few vectors or none and the
-  engine moves every one, its drift leans one way (17 of 1,002
+  finds every vector. Against: a torch rerun mostly moves nothing (or, under
+  `--compile`, every vector by a few 1e-06) and the engine moves every one, its drift leans one way (17 of 1,002
   embed-cache512 models change top-1), and nothing records which runtime wrote a
   vector. `|compiled` is already half moot: the engine writes the same vectors
   with and without it. Splitting needs a flag, recorded in
