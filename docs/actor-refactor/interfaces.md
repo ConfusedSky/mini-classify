@@ -119,7 +119,7 @@ imports open3d too — import only; no renderer is ever created parent-side.)
 │ parent is a function     │ | EndOfInput         │      │ LoadedMesh           │
 │ call — the next diagram  │                      │      ▼                      │
 │                          │  results (bounded)   │  renderer.pose_tiles /      │
-│                          │ ◀────────────────────┤  renderer.views (rot. copy) │
+│                          │ ◀────────────────────┤  renderer.views             │
 │                          │ PoseTiles(geo,tiles) │  save renders (child owns)  │
 │                          │ | EmbedViews         │      │                      │
 │                          │ | Rendered | Failure │  resident LRU (bytes)       │
@@ -308,8 +308,7 @@ terminates it. Conventions:
   never reaches the Poser.
 * `EmbedRenderTask` → `renderer.views(lm, index, pose.up)` (`index` because
   residency and `Release` key on it, invariant 2; `lm=None` on a resident
-  hit) — **`mesh.rotate` on a
-  copy of the resident mesh, never in the camera** (I11 resolved
+  hit) — **the geometry turns, never the camera** (I11 resolved
   2026-08-17, reversing this note's draft rule). Measured:
   `eval/views_camera_rotation.py` compared camera-carried rotation against
   `mesh.rotate` over the full view set (3 STLs × 6 ups × 16 views) and
@@ -317,10 +316,11 @@ terminates it. Conventions:
   config, against a 2/255 repeat floor — the IBL fill light is
   world-fixed and this Open3D build cannot rotate it, so camera rotation
   changes what the fill illuminates and would shift embeddings under
-  existing cache keys. Rotating a *copy* keeps every cache entry valid and
-  keeps residency's real win — the parse+load is still saved; the revisit
-  pays the ~275 ms re-upload (Spike 3's measurement). The resident
-  original is never mutated. `pose_tiles` keeps the camera rotation: the
+  existing cache keys. The turn is a scene transform on the geometry the
+  pose pass uploaded (2026-12-22), so a mesh is uploaded once in its life;
+  one whose pose came from the cache is uploaded by `views` itself. `views`
+  removes the geometry when it is done and leaves the host mesh resident,
+  never turned. `pose_tiles` keeps the camera rotation: the
   pose path has always rendered that way in production, and the pose
   cache's provenance is camera-rotated tiles. `needs_embed=False` → save
   renders, then send
@@ -805,7 +805,7 @@ driver          child                poser          embedder   arbiter    done
   │                                  │ poll(): Future done ◀──────┘
   │                                  │ fold answer, record_pose ─────────────▶│
   │◀─EmbedRenderTask(pose)───────────┤
-  ├──send──────▶│ views (rotated copy; resident hit)
+  ├──send──────▶│ views (resident hit, no second upload)
   │             ├──EmbedViews────────▶ (driver drain)
   │                                             │ forward
   │                                        Embedded ──────────────────▶│ score,

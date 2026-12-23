@@ -197,12 +197,16 @@ against a scratch cache, not the project's entry point.
   `multiprocessing`'s own `_exit_function` joins untimed too, which is why the
   child is discarded from `_children` on the give-up path.
 - **Filament's output depends on the scene's draw history**, not just its
-  current state. Measured three independent ways: across pose-cache states,
-  across batch position (the *same* binary differs from itself by 7.0e-03 per
-  embedding component when a model renders in company rather than alone), and
-  between two code paths that agree on geometry, camera, material and framing.
-  Renders are reproducible for a fixed sequence and not otherwise — never
-  compare pixels or embeddings across runs that drew different things first.
+  current state. Renders are reproducible for a fixed sequence and not
+  otherwise — never compare pixels or embeddings across runs that drew
+  different things first. Three things carry it. The *number of frames* drawn
+  sets the dither, which moves the typical view: files in reverse order move
+  one by a median 7e-04 in 1 − cosine (`sample60`, so400m at 512 px).
+  Open3D's *default far plane* remembers earlier meshes and the last camera and
+  drops cast shadows, so `_shoot` sets its own. The *shadow pass* itself still
+  depends on which meshes came before; turning post-processing off does not
+  stop that, turning shadows off does. Read any A/B against a reversed-order run
+  of the baseline (`eval/render_drift.py`), in the same file order for both arms.
 - **`read_binary_stl`: the file outvotes a lying header** (commit `bd6be81`,
   for Materialise Magics files). The remaining guards — ASCII detection,
   finite/magnitude bound, whole-record remainder — are deliberate; don't

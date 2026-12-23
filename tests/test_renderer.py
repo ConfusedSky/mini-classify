@@ -1,9 +1,9 @@
 """src/renderer.py: the resident LRU (byte budget, in_flight pinning, K1
-release semantics), tile/view shapes, the rotated-copy view path (I11), and
+release semantics), tile/view shapes, the turned-geometry view path (I11), and
 the child-owned render saving — against a fake OffscreenRenderer, because the
 real one needs the GPU and, once created, must live for the process lifetime
 (CLAUDE.md). What the fake pins is the *op log*: which geometry is uploaded,
-shown, and removed. The pixels are eval/views_camera_rotation.py's job."""
+shown, turned, and removed. The pixels are the eval harnesses' job."""
 from pathlib import Path
 
 import numpy as np
@@ -14,8 +14,8 @@ from src import pose as pose_mod
 from src import renderer as renderer_mod
 from src.loader import LoadedMesh
 from src.messages import RenderConfig
-from src.renderer import (ROTATED_NAME, TIGHT_FIT_VERTS, Renderer,
-                          render_key, tight_view_cams)
+from src.renderer import (FIT_CHUNK, Renderer, render_key, tensor_mesh,
+                          tight_view_cams)
 
 
 class FakeInnerScene:
@@ -29,6 +29,7 @@ class FakeScene:
         self.log = log
         self.geoms = {}                      # name -> visible
         self.uploaded = {}                   # name -> the mesh last handed over
+        self.turned = {}                     # name -> 4x4, while in the scene
 
     def add_geometry(self, name, mesh, mat):
         assert name not in self.geoms, f"double add of {name}"
@@ -41,9 +42,15 @@ class FakeScene:
         self.geoms[name] = visible
         self.log.append(("show", name, visible))
 
+    def set_geometry_transform(self, name, transform):
+        assert name in self.geoms, f"transform of unknown {name}"
+        self.turned[name] = np.array(transform)
+        self.log.append(("turn", name))
+
     def remove_geometry(self, name):
         assert name in self.geoms, f"remove of unknown {name}"
         del self.geoms[name]
+        self.turned.pop(name, None)
         self.log.append(("remove", name))
 
 
@@ -56,12 +63,18 @@ class FakeOffscreen:
         self.cams = []                       # not in the op log: framing is a
                                              # separate claim from what the
                                              # scene was asked to hold
+        self.fars = []
+        self.shots = []                      # what each frame showed, and how
+                                             # it was turned
 
-    def setup_camera(self, fov, center, eye, up):
+    def setup_camera(self, fov, center, eye, up, near_clip=-1.0, far_clip=-1.0):
         self.cams.append((fov, np.asarray(center), np.asarray(eye),
                           np.asarray(up)))
+        self.fars.append(far_clip)
 
     def render_to_image(self):
+        shown = [n for n, visible in self.scene.geoms.items() if visible]
+        self.shots.append((shown, [self.scene.turned.get(n) for n in shown]))
         return np.zeros((4, 4, 3), dtype=np.uint8)
 
 
@@ -84,10 +97,10 @@ def rig(monkeypatch):
     return make
 
 
-def lm(nbytes=100, name="a.stl"):
-    return LoadedMesh(file=Path(f"/nowhere/{name}"),
-                      mesh=o3d.geometry.TriangleMesh.create_box(),
-                      nbytes=nbytes)
+def lm(nbytes=100, name="a.stl", size=(1.0, 1.0, 1.0)):
+    mesh = o3d.geometry.TriangleMesh.create_box(*size)
+    mesh.compute_vertex_normals()            # `loader.load_mesh` always does
+    return LoadedMesh(file=Path(f"/nowhere/{name}"), mesh=mesh, nbytes=nbytes)
 
 
 # --- shapes ------------------------------------------------------------------
@@ -138,6 +151,7 @@ def test_views_count_is_views_times_elevations(rig):
 
 FOV = 45.0                                   # what `_shoot` passes setup_camera
 T = np.tan(np.radians(FOV / 2))
+Z_UP = np.eye(3)
 
 
 def cloud(sx, sy, sz, n=2000, seed=1):
@@ -179,7 +193,7 @@ def test_tight_fit_frames_a_thin_model_closer_than_the_orbit_it_replaced():
     center = np.zeros(3)
     angles = [(a, 0.0) for a in np.linspace(0, 2 * np.pi, 8, endpoint=False)]
     dists = [np.linalg.norm(eye - center)
-             for _, eye, _, _ in tight_view_cams(verts, center, angles)]
+             for _, eye, _, _ in tight_view_cams(Z_UP, verts, center, angles)]
     assert max(dists) < old_radius(verts)
     assert min(dists) > 0
 
@@ -197,16 +211,16 @@ def test_the_fit_crops_nothing_and_the_margin_is_the_only_reason():
               for a in np.linspace(0, 2 * np.pi, 8, endpoint=False)]
 
     bare = worst_fill(verts, center,
-                      tight_view_cams(verts, center, angles, margin=1.0), angles)
-    assert np.allclose(bare, 1.0, atol=1e-12)             # exactly on the edge
+                      tight_view_cams(Z_UP, verts, center, angles, margin=1.0), angles)
+    assert np.allclose(bare, 1.0, atol=1e-5)    # on the edge, to the float32 fit
 
     fills = worst_fill(verts, center,
-                       tight_view_cams(verts, center, angles), angles)
+                       tight_view_cams(Z_UP, verts, center, angles), angles)
     assert max(fills) < 1.0                               # nothing cropped
     # the slack is bounded by 5% and slightly under it: backing off scales the
     # camera distance, not the model's depth, so the near half of the mesh
     # gains a little more room than the far half
-    assert max(fills) <= 1 / 1.05
+    assert max(fills) <= 1 / 1.05 + 1e-5
     assert min(fills) > 0.9
 
 
@@ -218,70 +232,67 @@ def test_distance_follows_the_silhouette_not_one_radius():
     center = np.zeros(3)
     angles = [(0.0, 0.0), (np.pi / 2, 0.0)]               # end-on, broadside
     end_on, broadside = [np.linalg.norm(eye - center)
-                         for _, eye, _, _ in tight_view_cams(verts, center, angles)]
+                         for _, eye, _, _ in tight_view_cams(Z_UP, verts, center, angles)]
     assert end_on < broadside
     assert broadside / end_on > 2                          # not a rounding wobble
 
 
-def test_the_subsample_is_seeded_so_a_repeat_frames_identically(rig):
-    """Above TIGHT_FIT_VERTS the fit runs on a sample, and an unseeded sample
-    would move the cameras between two visits to the same mesh — a second
-    source of render drift under one cache key, on top of the draw-history
-    dependence there is no fixing (CLAUDE.md)."""
-    # 3x the cap, not a hair over it: at a 98% sampling fraction two draws
-    # keep the same extreme vertices and the test would pass unseeded
-    rng = np.random.default_rng(7)
-    big = o3d.geometry.TriangleMesh()
-    big.vertices = o3d.utility.Vector3dVector(
-        rng.normal(size=(3 * TIGHT_FIT_VERTS, 3)))
-    r, _ = rig()
-    r.views(LoadedMesh(file=Path("/nowhere/big.stl"), mesh=big, nbytes=100),
-            0, (0.0, 1.0, 0.0))
-    first = r._renderer.cams
-    r._renderer.cams = []
-    r.views(None, 0, (0.0, 1.0, 0.0))        # residency hit: same geometry
-    assert len(first) == 8 * 2
-    for a, b in zip(first, r._renderer.cams):
-        assert a[0] == b[0] and all(np.array_equal(x, y) for x, y in zip(a[1:], b[1:]))
+def fit_by_projection(verts, center, angles, margin=1.05):
+    """The fit written the long way: project every vertex into every view."""
+    out = []
+    for az, elev in angles:
+        eye, up, _ = renderer_mod.orbit_camera(np.zeros(3), 1.0, az, elev)
+        right = np.cross(-eye, up)
+        right /= np.linalg.norm(right)
+        rel = verts - center
+        half = np.maximum(np.abs(rel @ right), np.abs(rel @ up))
+        out.append(float(np.max(rel @ eye + half / T)) * margin)
+    return out
 
 
-def test_the_subsample_never_drops_an_axis_extremity(rig):
-    """A sparse extremity can be sampled away outright — a 40-vertex antenna on
-    a 3M-vertex mesh is drawn at 1-in-15 — and a fit that never saw it crops it
-    in every view, which the 5% margin does not begin to cover. So `views`
-    unions the per-axis extreme vertices back into the sample: the view looking
-    down the antenna's own axis must be framed exactly as the full vertex array
-    would frame it (adversarial review, 2026-08-31)."""
-    rng = np.random.default_rng(7)
-    verts = np.vstack([rng.normal(size=(3 * TIGHT_FIT_VERTS, 3)),
-                       [[30.0, 0.0, 0.0]]])           # the antenna: one vertex
-    # the test claims nothing unless the seeded sample really does miss it
-    assert verts.shape[0] - 1 not in np.random.default_rng(0).choice(
-        len(verts), TIGHT_FIT_VERTS, replace=False)
-    spiked = o3d.geometry.TriangleMesh()
-    spiked.vertices = o3d.utility.Vector3dVector(verts)
-    r, _ = rig()
-    r.views(LoadedMesh(file=Path("/nowhere/antenna.stl"), mesh=spiked, nbytes=100),
-            0, (0.0, 0.0, 1.0))                       # +Z up: the copy is unrotated
-    cams = r._renderer.cams
-    center = cams[0][1]
-    # the view aimed most directly down +x, where the antenna alone decides the
-    # distance — everything else in the cloud is behind it and lands nearer
-    i = int(np.argmax([(eye - center)[0] / np.linalg.norm(eye - center)
-                       for _, _, eye, _ in cams]))
+@pytest.mark.parametrize("up", pose_mod.UP_CANDIDATES)
+def test_the_fit_equals_projecting_the_turned_mesh(up):
+    """The fit never turns the mesh; it turns its directions back instead. So
+    the oracle is the thing it avoids: rotate every vertex, then project. The
+    cloud trails off to one side of each axis: R and its transpose differ by a
+    half turn, which a cloud with box corners fits equally well."""
+    R = pose_mod.rotation_to_z_up(up)
+    verts = (np.random.default_rng(1).exponential(size=(2000, 3)) * (1, 2, 5)
+             + (40.0, -7.0, 3.0))
+    center = (verts.min(0) + verts.max(0)) / 2
     angles = pose_mod.view_angles(8, [20.0, -20.0])
-    exact = tight_view_cams(verts, center, angles)[i]
-    assert np.isclose(np.linalg.norm(cams[i][2] - center),
-                      np.linalg.norm(exact[1] - center))
+    turned = verts @ R.T
+    turned_center = (turned.min(0) + turned.max(0)) / 2
+    cams = tight_view_cams(R, verts, center, angles)
+    assert all(np.allclose(c, turned_center) for c, _, _, _ in cams)
+    assert np.allclose([np.linalg.norm(eye - c) for c, eye, _, _ in cams],
+                       fit_by_projection(turned, turned_center, angles), rtol=1e-5)
 
 
-def test_views_fits_the_rotated_copy_not_the_mesh_as_loaded(rig):
-    """The fit reads `rot.vertices`, so the resolved up moves the framing — the
-    same reason the copy is what gets rotated at all (I11). A 1x2x4 box, not a
-    cube: an axis permutation maps a cube onto itself and the two framings
-    would agree for the wrong reason."""
-    slab = LoadedMesh(file=Path("/nowhere/slab.stl"), nbytes=100,
-                      mesh=o3d.geometry.TriangleMesh.create_box(1.0, 2.0, 4.0))
+def test_the_fit_reads_every_vertex_across_chunks():
+    """One off-axis vertex decides the framing wherever it sits in the array:
+    in the last, partial chunk, or on either side of a chunk boundary. It is off
+    every axis because an extreme of the AABB is the easy case."""
+    rng = np.random.default_rng(7)
+    base = rng.normal(size=(3 * FIT_CHUNK + 5, 3)) * 0.1
+    base[:6] = 4 * np.vstack([np.eye(3), -np.eye(3)])
+    angles = pose_mod.view_angles(8, [20.0])
+    plain = fit_by_projection(base, np.zeros(3), angles)
+    for at in (len(base) - 1, FIT_CHUNK - 1, FIT_CHUNK, 2 * FIT_CHUNK):
+        verts = base.copy()
+        verts[at] = (3.9, 3.9, 3.9)
+        want = fit_by_projection(verts, np.zeros(3), angles)
+        assert not np.allclose(want, plain, rtol=1e-2)
+        got = [np.linalg.norm(eye) for _, eye, _, _ in
+               tight_view_cams(Z_UP, verts, np.zeros(3), angles)]
+        assert np.allclose(got, want, rtol=1e-5)
+
+
+def test_views_fits_the_turned_mesh_not_the_mesh_as_loaded(rig):
+    """The resolved up moves the framing. A 1x2x4 box, not a cube: an axis
+    permutation maps a cube onto itself and the two framings would agree for
+    the wrong reason."""
+    slab = lm(name="slab.stl", size=(1.0, 2.0, 4.0))
     r, _ = rig()
     r.views(slab, 1, (0.0, 0.0, 1.0))
     z_up = [np.linalg.norm(e - c) for _, c, e, _ in r._renderer.cams]
@@ -290,6 +301,57 @@ def test_views_fits_the_rotated_copy_not_the_mesh_as_loaded(rig):
     y_up = [np.linalg.norm(e - c) for _, c, e, _ in r._renderer.cams]
     assert len(z_up) == len(y_up)
     assert not np.allclose(z_up, y_up)
+
+
+def test_views_fits_every_vertex_of_a_large_mesh(rig):
+    """A fit over part of the mesh crops whatever the rest of it holds."""
+    verts = np.random.default_rng(2).uniform(-1, 1, (300_000, 3))
+    verts[:6] = 4 * np.vstack([np.eye(3), -np.eye(3)])
+    verts[-1] = (3.9, 3.9, 3.9)
+    mesh = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(verts),
+                                     o3d.utility.Vector3iVector([[0, 1, 2]]))
+    mesh.compute_vertex_normals()
+    r, _ = rig()
+    r.views(LoadedMesh(file=Path("/nowhere/big.stl"), mesh=mesh, nbytes=100), 1,
+            (0.0, 0.0, 1.0))
+    got = [np.linalg.norm(e - c) for _, c, e, _ in r._renderer.cams]
+    angles = pose_mod.view_angles(8, [20.0, -20.0])
+    assert np.allclose(got, fit_by_projection(verts, np.zeros(3), angles), rtol=1e-5)
+
+
+# --- the far plane -----------------------------------------------------------
+
+def test_every_shot_sets_its_own_far_plane(rig):
+    """Left to Open3D, the far plane carries every mesh drawn before (the
+    comment in `_shoot`). So the same mesh must get the same planes in company
+    as alone, on both paths."""
+    def fars(r, index):
+        r._renderer.fars = []
+        r.pose_tiles(lm(size=(1.0, 2.0, 4.0)), index)
+        r.views(None, index, (0.0, 1.0, 0.0))
+        return r._renderer.fars
+
+    alone, _ = rig()
+    company, _ = rig()
+    company.pose_tiles(lm(size=(900.0, 900.0, 900.0)), 1)
+    want = fars(alone, 2)
+    assert len(want) == 12 + 16
+    assert all(far > 0 for far in want)          # non-positive means "default"
+    assert fars(company, 2) == want
+
+
+@pytest.mark.parametrize("size", [(1, 1, 60), (60, 1, 1), (40, 40, 0.1), (1e-3,) * 3])
+def test_the_far_plane_clears_the_mesh(rig, size):
+    """The rig's worst cases are long, thin and lying along the view. The upper
+    bound matters as much: a plane too far out drops cast shadows."""
+    r, _ = rig()
+    r.pose_tiles(lm(size=size), 1)
+    r.views(None, 1, (0.0, 1.0, 0.0))
+    reach = np.linalg.norm(size)                 # the whole diagonal, for slack
+    for (_, center, eye, _), far in zip(r._renderer.cams, r._renderer.fars):
+        dist = np.linalg.norm(eye - center)
+        assert dist + reach < far < 30 * dist + 1
+        assert far > 1                           # past the near plane
 
 
 def test_the_pose_path_keeps_the_fixed_framing(rig):
@@ -323,16 +385,41 @@ def test_release_is_clear_number_two_and_unknown_is_a_noop(rig):
     r.release(999)                           # unknown: no-op (K1)
 
 
-def test_revisit_skips_the_loader_and_uploads_a_rotated_copy(rig):
-    """The residency win after I11: the pose->embed revisit needs no
-    LoadedMesh (no re-parse), and the original mesh `m5` is never re-uploaded
-    — but the rotated copy is uploaded per visit, by design."""
+def test_the_views_reuse_the_pose_passes_upload(rig):
+    """The pose->embed revisit needs no LoadedMesh and no second upload: one
+    `add` over the mesh's whole life."""
     r, log = rig()
     r.pose_tiles(lm(), 5)
     assert r.is_resident(5)
-    del log[:]
     r.views(None, 5, (0.0, 1.0, 0.0))        # residency hit: no LoadedMesh
-    assert [e for e in log if e[0] == "add"] == [("add", ROTATED_NAME)]
+    assert [e for e in log if e[0] == "add"] == [("add", "m5")]
+
+
+def test_views_uploads_a_mesh_the_pose_pass_never_saw(rig):
+    """A pose that came from the cache: nothing is resident, and `views` is the
+    mesh's first and only visit."""
+    r, log = rig()
+    assert len(r.views(lm(), 6, (0.0, 1.0, 0.0))) == 16
+    assert [e for e in log if e[0] == "add"] == [("add", "m6")]
+
+
+def test_what_goes_up_is_the_tensor_mesh(rig):
+    r, _ = rig()
+    r.pose_tiles(lm(), 1)
+    assert isinstance(r._renderer.scene.uploaded["m1"], o3d.t.geometry.TriangleMesh)
+
+
+def test_views_after_the_upload_was_evicted_uploads_again(rig):
+    """The pose pass's mesh can be gone by the time its views come: released,
+    then evicted for another. The child loop then hands over a fresh load."""
+    r, log = rig(make_cfg(budget_bytes=100))
+    r.pose_tiles(lm(60, "a.stl"), 1)
+    r.release(1)
+    r.pose_tiles(lm(60, "b.stl"), 2)
+    assert not r.is_resident(1)
+    del log[:]
+    r.views(lm(60, "a.stl"), 1, (0.0, 1.0, 0.0))
+    assert [e for e in log if e[0] == "add"] == [("add", "m1")]
 
 
 def test_views_without_mesh_on_a_miss_raises(rig):
@@ -342,40 +429,72 @@ def test_views_without_mesh_on_a_miss_raises(rig):
         r.views(None, 7, (0.0, 0.0, 1.0))    # Failure
 
 
-# --- the view path: a rotated copy, never the resident original (I11) --------
+# --- the view path: turned geometry, never a turned camera (I11) -------------
 
-def test_views_renders_a_copy_and_removes_it_again(rig):
-    r, log = rig()
-    r.views(lm(), 1, (0.0, 1.0, 0.0))
-    assert [e for e in log if e[0] in ("add", "remove")] == [
-        ("add", ROTATED_NAME), ("remove", ROTATED_NAME)]
-    assert r._renderer.scene.geoms == {}      # nothing left in the scene
-    assert r.is_resident(1)                   # but the mesh stays resident
-
-
-def test_views_hides_the_resident_geometry_while_the_copy_shoots(rig):
-    r, log = rig()
-    r.pose_tiles(lm(), 1)                     # uploads and shows m1
-    del log[:]
-    r.views(None, 1, (0.0, 1.0, 0.0))
-    assert log.index(("show", "m1", False)) < log.index(("add", ROTATED_NAME))
-    assert not r._renderer.scene.geoms["m1"]
-    assert r._visible is None                 # the copy is gone; nothing shows
-
-
-def test_views_never_mutates_the_resident_mesh(rig):
-    """The copy is what gets rotated — otherwise a second visit at another up
-    would rotate an already-rotated mesh."""
+def test_views_turns_the_geometry_and_only_it_shows(rig):
     r, _ = rig()
-    r.views(lm(), 1, (0.0, 1.0, 0.0))
-    before = np.asarray(r.resident["m1"].mesh.vertices).copy()
-    rotated = np.asarray(
-        r._renderer.scene.uploaded[ROTATED_NAME].vertices).copy()
+    r.pose_tiles(lm(name="other.stl"), 1)     # in the scene, and visible
+    r._renderer.shots = []
+    r.views(lm(), 2, (0.0, 1.0, 0.0))
+    want = np.eye(4)
+    want[:3, :3] = pose_mod.rotation_to_z_up((0.0, 1.0, 0.0))
+    assert len(r._renderer.shots) == 16
+    for shown, turns in r._renderer.shots:
+        assert shown == ["m2"]
+        assert np.array_equal(turns[0], want)
+
+
+def test_pose_tiles_shoots_the_mesh_as_loaded_even_after_views(rig):
+    """`pose_tiles` carries its rotations in the cameras, so a turn left on the
+    geometry would rotate every candidate twice."""
+    r, _ = rig()
+    r.pose_tiles(lm(), 1)
     r.views(None, 1, (0.0, 1.0, 0.0))
-    after_copy = np.asarray(r._renderer.scene.uploaded[ROTATED_NAME].vertices)
-    assert not np.allclose(before, rotated)   # the copy really was rotated
-    assert np.allclose(np.asarray(r.resident["m1"].mesh.vertices), before)
-    assert np.allclose(after_copy, rotated)   # same up, same pixels-to-be
+    r._renderer.shots = []
+    r.pose_tiles(lm(), 1)
+    assert r._renderer.shots == [(["m1"], [None])] * 12
+
+
+def test_views_frees_the_scene_geometry_and_keeps_the_mesh(rig):
+    r, _ = rig()
+    mesh = lm(size=(1.0, 2.0, 4.0))
+    before = np.asarray(mesh.mesh.vertices).copy()
+    r.pose_tiles(mesh, 1)
+    r.views(None, 1, (0.0, 1.0, 0.0))
+    assert r._renderer.scene.geoms == {}
+    assert r._visible is None
+    assert r.is_resident(1)
+    assert np.array_equal(np.asarray(r.resident["m1"].mesh.vertices), before)
+    r._renderer.shots = []
+    r.views(None, 1, (0.0, 0.0, 1.0))         # and can be visited at another up
+    assert all(np.array_equal(t[0], np.eye(4)) for _, t in r._renderer.shots)
+
+
+def test_a_shot_that_raises_leaves_no_turned_geometry_behind(rig, monkeypatch):
+    """The child loop turns the exception into a Failure and carries on, so the
+    next mesh must not share the scene with this one."""
+    r, _ = rig()
+    r.pose_tiles(lm(), 1)
+    with monkeypatch.context() as m:
+        m.setattr(r._renderer, "render_to_image", lambda: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            r.views(None, 1, (0.0, 1.0, 0.0))
+    assert r._renderer.scene.geoms == {}
+    r._renderer.shots = []
+    r.views(lm(), 2, (0.0, 1.0, 0.0))
+    assert all(shown == ["m2"] for shown, _ in r._renderer.shots)
+
+
+def test_tensor_mesh_carries_the_loaders_arrays():
+    mesh = lm(size=(1.0, 2.0, 4.0)).mesh
+    t = tensor_mesh(mesh)
+    assert np.array_equal(t.vertex.positions.numpy(),
+                          np.asarray(mesh.vertices, dtype=np.float32))
+    assert np.array_equal(t.vertex.normals.numpy(),
+                          np.asarray(mesh.vertex_normals, dtype=np.float32))
+    assert np.array_equal(t.triangle.indices.numpy(), np.asarray(mesh.triangles))
+    # a triangle attribute would make Open3D duplicate every vertex on upload
+    assert "normals" not in t.triangle
 
 
 # --- the byte-budgeted LRU ---------------------------------------------------
@@ -385,9 +504,8 @@ def test_over_budget_evicts_the_least_recently_used(rig):
     r.views(lm(60, "a.stl"), 1, (0.0, 0.0, 1.0))
     r.views(lm(60, "b.stl"), 2, (0.0, 0.0, 1.0))
     assert list(r.resident) == ["m2"]
-    # an embed-only visit never uploads the original, so eviction has no
-    # geometry to remove — only the rotated copies were ever in the scene
-    assert not any(e[0] == "remove" and e[1] != ROTATED_NAME for e in log)
+    # `views` already took m1 out of the scene; eviction must not try again
+    assert log.count(("remove", "m1")) == 1
 
 
 def test_eviction_removes_the_geometry_the_pose_path_uploaded(rig):

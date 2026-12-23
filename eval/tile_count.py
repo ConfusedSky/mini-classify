@@ -53,7 +53,7 @@ What the 2026-08-13 run found, so the next reader knows which arm to trust:
 - The two render paths are **not** pixel-identical: rendered fresh, camera-carry
   against rotate-the-mesh is ~1.9 mean|dpx| on both models tried — the finding
   that later became I11 (`eval/views_camera_rotation.py`) and moved the view
-  path onto a rotated copy. The `+Z` candidate is
+  path onto turned geometry. The `+Z` candidate is
   the exception, where R is the identity and the two paths agree exactly.
 - The cached `orbit384x4` tiles are additionally **stale** for 39 of the 43
   reachable models — 35 by a uniform ~0.45 mean|dpx| (a shading constant moved

@@ -157,7 +157,7 @@ def pose_sheet_tiles(r: Renderer, mesh) -> list[np.ndarray]:
 def views(r: Renderer, mesh, up, index=None) -> list[np.ndarray]:
     """The classification views for one resolved up — `Renderer.views`.
 
-    `r.cfg.views` azimuths per elevation off a **rotated copy** of the mesh,
+    `r.cfg.views` azimuths per elevation with the **geometry turned**,
     never the camera (I11 — the ambient fill is a world-fixed environment map,
     see eval/views_camera_rotation.py). `up` is a candidate up vector, not an
     index.

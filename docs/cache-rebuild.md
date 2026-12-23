@@ -263,7 +263,8 @@ the stdlib-side leaf, and a key-naming tool may not be made to import a
 rendering library to name a key. `cache_key_from_identity` appends `|r{N}`.
 The changelog is `RIG_VERSION`-shaped and names the whole recipe as rebuilt:
 per-view tight fit (`renderer.tight_view_cams`, 45° FOV matching `_shoot`,
-margin 1.05, seeded 200k subsample), pose tiles left on the fixed 1.4×
+margin 1.05, seeded 200k subsample until 2026-12-22 and every vertex since;
+see below), pose tiles left on the fixed 1.4×
 extent-norm orbit, sun 90000 / fill 10000, `defaultLit` at 0.7 grey, and the
 exact `_AXIS_ROTATIONS` from §1.
 
@@ -272,6 +273,17 @@ things and move independently: `ev` versions the *derivation* (bytes →
 embedding — a parser swap bumps it), `r` versions the *pixels that derivation
 runs on* (a light, the FOV, the rotation table). The `ev2` bump remains the
 hand-made stand-in it was for the one recipe change that predates this.
+
+**Changed 2026-12-22 without a bump.** The fit reads every vertex instead of
+the subsample, and the far plane is ten orbit distances instead of Open3D's
+default. Re-rendered vectors sit about as far from `embed-cache512` as main's
+own re-renders do, and pilot nDCG@20 does not move
+(`docs/learnings/2026-12-22-one-upload-and-an-exact-fit.md`), so `r` stays at 1
+and the cache stays valid. The pose tiles moved less than main moves them in
+another file order, so `POSE_CACHE_VERSION` stays as well. A cache that grows across that date mixes both
+framings, mostly visible on meshes over 200k vertices, which the subsample
+could crop. A rebuild makes them one framing; nothing else has to be
+deleted for it.
 
 **Deviation from this section's text, recorded so it reads as chosen.** §6 says
 to introduce the version unconditional, because a rebuild leaves "no entries to
