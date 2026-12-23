@@ -26,7 +26,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from src import pose
-from src.identity import cache_key_from_identity, render_key
+from src.cachedir import cached_embeds
+from src.identity import render_key
 from src.messages import (
     CacheContext,
     CachedHit,
@@ -134,10 +135,9 @@ def route(f: Path, index: int, ctx: CacheContext, pose_changed: bool = False,
     token = pose.embed_cache_token(entry, args.up_axis)
     cache_file = None
     if ctx.embeds_dir is not None:
-        ident = pose.file_identity(f, ctx.root)
-        cache_file = Path(ctx.embeds_dir) / \
-            f"{cache_key_from_identity(ident, args, token)}.npy"
-    cached = cache_file is not None and cache_file.exists()
+        cache_file = cached_embeds(ctx.embeds_dir,
+                                   pose.file_identity(f, ctx.root), args, token)
+    cached = cache_file is not None
     need_embeds = not cached and not args.skip_embed
 
     # Renders: `pose_changed or not renders_ok`. Saved renders predate a fresh

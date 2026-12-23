@@ -38,7 +38,7 @@ from src import pose
 from src.cachedir import (add_cache_args, apply_run_params, cache_key,
                           cache_root, embeds_dir, load_file_list, renders_dir)
 from src.embedder import as_tensor, embed_texts, load_siglip
-from src.identity import render_key
+from src.identity import render_key, split_model
 from src.query import pool_sims
 
 DRIFT = 9.8e-4          # torch.compile's max embedding drift, LEARNINGS
@@ -53,6 +53,8 @@ def main():
     parser.add_argument("--risk-margin", type=float, default=2 * DRIFT)
     parser.add_argument("--control", type=int, default=100)
     args = apply_run_params(parser)
+    # drift is measured against the checkpoint's own tower, never a view recipe
+    args.model, _ = split_model(args.model)
     root = cache_root(Path(args.input), args.cache_dir, confirm=False)
     files = load_file_list(Path(args.input), args.cache_dir)
     poses = pose.load_pose_cache(args.cache_dir)

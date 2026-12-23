@@ -1273,3 +1273,25 @@ def test_the_manifest_vocabulary_check_is_the_walks_whole_predicate(tmp_path):
     manifest2 = Collection.load(_replace(scoped, no_volume=True))
     assert [f.name for f in walked2.files] == ["one.stl", "two.stl"]
     assert manifest2.files == walked2.files
+
+
+# --- one cache, two view recipes --------------------------------------------
+
+def test_a_cache_holding_both_recipes_is_one_index(tmp_path):
+    """New models embedded by a cheaper view recipe land beside the old ones
+    (`identity.VIEW_RECIPES`). Every model is found by both loaders, whichever
+    name run-params.json was left holding, and nothing counts as missing."""
+    space = "google/siglip2-so400m-patch16-512"
+    recipe = f"{space}+p16-384-h1"
+    args, root, files = build(tmp_path, ["a/new.stl", "a/old.stl"],
+                              embed=["a/old.stl"], model=space)
+    new = files["a/new.stl"]
+    np.save(embeds_dir(args.cache_dir) /
+            f"{cache_key(new, _replace(args, model=recipe), '0,0,1', root)}.npy",
+            np.full((2, DIM), 0.2, dtype=np.float32))
+    for model in (space, recipe):
+        for no_volume in (False, True):
+            c = Collection.load(_replace(args, model=model, no_volume=no_volume))
+            assert [f.name for f in c.files] == ["new.stl", "old.stl"]
+            assert c.missing == 0
+            assert c.matrix[:, 0, 0].tolist() == pytest.approx([0.2, 0.1])

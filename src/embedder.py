@@ -27,6 +27,7 @@ server and the eval harnesses that used to call `from_pretrained` themselves
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 from typing import Sequence
 
 import numpy as np
@@ -38,7 +39,7 @@ from src import pose
 # and `cachedir.add_cache_args` declares `--model` with it — reading it there
 # must not cost a torch import (D-R1-1, amended 2026-08-18). Re-exported here
 # because this is where a caller looks for the Embedder's default.
-from src.identity import DEFAULT_MODEL
+from src.identity import DEFAULT_MODEL, split_model
 from src.messages import Embedded, EmbedTilesRequest, EmbedViews, TileEmbeds
 
 # Category prompt templates. The one copy: every templated query in the
@@ -81,8 +82,11 @@ def load_siglip(model_name: str, device: str, torch_dtype=None):
     """
     from transformers import AutoModel, AutoProcessor
 
+    # A view recipe changes how views are embedded and nothing about the text
+    # tower, so a tool that only embeds queries loads the plain checkpoint.
+    model_name, _ = split_model(model_name)
     if torch_dtype is None:
-        torch_dtype = torch.float16 if device.startswith("cuda") else torch.float32
+        torch_dtype = _dtype(device)
 
     def load(local_only):
         # Processor first: it is the cheap CPU-side half, and on a partial
@@ -95,11 +99,99 @@ def load_siglip(model_name: str, device: str, torch_dtype=None):
                                           local_files_only=local_only)
         return model, processor
 
-    try:
-        model, processor = load(True)
-    except OSError:
-        model, processor = load(False)
+    model, processor = _local_first(load)
     return model.to(device).eval(), processor
+
+
+def _dtype(device):
+    return torch.float16 if device.startswith("cuda") else torch.float32
+
+
+def _local_first(load):
+    """`load(local_only)`, off the HF cache when it can be (`load_siglip`)."""
+    try:
+        return load(True)
+    except OSError:
+        return load(False)
+
+
+class VisionTower:
+    """One checkpoint's vision tower, resizing on its own device.
+
+    `eval/fit_view_head.py` fits heads on `pooled`'s output, so the resize and
+    the normalisation here are part of every fitted head: change either and
+    the head needs a refit under a new name."""
+
+    def __init__(self, checkpoint, device, compile_forward=False):
+        from transformers import SiglipVisionModel
+
+        self.device, self.dtype = device, _dtype(device)
+        model = _local_first(lambda local_only: SiglipVisionModel.from_pretrained(
+            checkpoint, dtype=self.dtype, local_files_only=local_only))
+        self.size = model.config.image_size
+        model = model.to(device).eval()
+        self.model = torch.compile(model) if compile_forward else model
+
+    @torch.no_grad()
+    def pooled(self, images: Sequence[np.ndarray]) -> torch.Tensor:
+        """(n, dim) float32 pooled output, not normalised. `images` are uint8
+        HWC arrays of one shape."""
+        x = torch.from_numpy(np.stack(images)).to(self.device)
+        x = x.permute(0, 3, 1, 2).float()
+        if x.shape[-2:] != (self.size, self.size):
+            x = torch.nn.functional.interpolate(
+                x, (self.size, self.size), mode="bilinear", antialias=True)
+        pixels = (x / 127.5 - 1).to(self.dtype)
+        return self.model(pixel_values=pixels).pooler_output.float()
+
+
+# `<recipe>.safetensors` per `identity.VIEW_RECIPES` entry, written by
+# `eval/fit_view_head.py`.
+WEIGHTS = Path(__file__).parent / "weights"
+
+
+class ViewTower(VisionTower):
+    """A view recipe: a cheaper tower, and the head mapping it into the space
+    of the checkpoint named before the `+`.
+
+        v = l2(l2(p) + ((p - m) / s) @ W + b),   p = pooled output
+
+    A residual, because the two checkpoints already nearly agree and the head
+    only has to learn the correction. Called like `Embedder.embed_images`, and
+    returns the same thing."""
+
+    def __init__(self, model_name, device, compile_forward=False, render_size=None):
+        from safetensors import safe_open
+
+        space, recipe = split_model(model_name)
+        path = WEIGHTS / f"{recipe}.safetensors"
+        if not path.exists():
+            raise ValueError(f"--model {model_name}: no view recipe {recipe!r} "
+                             f"in {WEIGHTS}")
+        with safe_open(path, "pt", device=device) as f:
+            meta = f.metadata()
+            self.head = [f.get_tensor(k).float() for k in "msWb"]
+        if meta["space"] != space:
+            raise ValueError(f"--model {model_name}: recipe {recipe!r} maps "
+                             f"into {meta['space']}, not {space}")
+        # Another size would embed without complaint, through a head that was
+        # never fitted to it.
+        if render_size not in (None, int(meta["render_size"])):
+            raise ValueError(f"--model {model_name}: recipe {recipe!r} was fitted "
+                             f"at --render-size {meta['render_size']}, not {render_size}")
+        super().__init__(meta["tower"], device, compile_forward)
+
+    def __call__(self, images, batch=0) -> torch.Tensor:
+        batch = batch or len(images)
+        p = torch.cat([self.pooled(images[i:i + batch])
+                       for i in range(0, len(images), batch)])
+        return apply_head(p, *self.head).to(self.dtype)
+
+
+def apply_head(p, m, s, W, b):
+    """`ViewTower`'s formula; `eval/fit_view_head.py` scores its fits with it."""
+    l2 = torch.nn.functional.normalize
+    return l2(l2(p, dim=-1) + ((p - m) / s) @ W + b, dim=-1)
 
 
 def as_tensor(feat):
@@ -239,7 +331,7 @@ class Embedder:
 
     def __init__(self, categories: Sequence[str], model_name: str = DEFAULT_MODEL,
                  device: str | None = None, compile_image_forward: bool = False,
-                 embed_batch: int = 0):
+                 embed_batch: int = 0, render_size: int | None = None):
         # The 4060 via CUDA; `load_siglip` picks the dtype off this.
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.model, self.processor = load_siglip(model_name, self.device)
@@ -249,6 +341,12 @@ class Embedder:
             # first embed call of each batch shape pays the compile. Text
             # embeddings stay eager; they are not cached per-file.
             self.model.get_image_features = torch.compile(self.model.get_image_features)
+        # What embeds the classification views: the model's own tower, or the
+        # recipe `model_name` carries after a "+". Pose tiles and text stay on
+        # the model either way.
+        self.view_tower = (ViewTower(model_name, self.device, compile_image_forward,
+                                     render_size)
+                           if split_model(model_name)[1] else self.embed_images)
         # images per SigLIP call on the view path; 0 = whole list at once
         # (`--embed-batch`, default 0)
         self.embed_batch = embed_batch
@@ -287,7 +385,7 @@ class Embedder:
         why the cache is fp32 whatever dtype the model ran in.
         """
         return Embedded(file=m.file, index=m.index, pose=m.pose,
-                        embeds=self.embed_images(m.views, batch=self.embed_batch))
+                        embeds=self.view_tower(m.views, batch=self.embed_batch))
 
     # --- the forwards: the text pair bound to this model, and the image pass
     #     the evals call directly ------------------------------------------
@@ -302,7 +400,9 @@ class Embedder:
 
     @torch.no_grad()
     def embed_images(self, images: Sequence[np.ndarray], batch: int = 0) -> torch.Tensor:
-        """Row-normalised embeddings, (n_images, dim).
+        """Row-normalised embeddings, (n_images, dim), from the model's own
+        tower. `view_tower` is what embeds views, and is this unless the model
+        name carries a view recipe.
 
         batch caps how many images go to the GPU at once; 0 sends the whole
         list, which is the historical behaviour and fine at 16-40 images

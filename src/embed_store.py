@@ -22,8 +22,7 @@ from pathlib import Path
 import numpy as np
 
 from src import pose
-from src.cachedir import cache_key, embeds_dir
-from src.identity import cache_key_from_identity
+from src.cachedir import cached_embeds, embeds_dir
 from src.naming import skip
 
 
@@ -39,9 +38,10 @@ def load_embedding_matrix(files, args, root):
     poses = pose.load_pose_cache(args.cache_dir)
     vecs, kept, missing = [], [], 0
     for f in files:
-        token = pose.embed_cache_token(poses.get(pose.file_identity(f, root)), args.up_axis)
-        p = cache_dir / f"{cache_key(f, args, token, root)}.npy"
-        if p.exists():
+        ident = pose.file_identity(f, root)
+        token = pose.embed_cache_token(poses.get(ident), args.up_axis)
+        p = cached_embeds(cache_dir, ident, args, token)
+        if p is not None:
             vecs.append(np.load(p))
             kept.append(f)
         else:
@@ -91,9 +91,9 @@ def load_embedding_matrix_from_poses(poses, args, root, prefix=()):
 
     **No filesystem access outside `cache_dir`.** A pose entry is keyed by
     `rel|mtime|size`, which is byte-identical to what `cache_key` builds from a
-    file's own stat, so `identity.cache_key_from_identity` rebuilds every
-    embedding key from the cache's own records (review §P3.1). The volume is
-    never consulted, and the `Path` built here names a file nothing opens.
+    file's own stat, so `cachedir.cached_embeds` rebuilds every embedding key
+    from the cache's own records (review §P3.1). The volume is never consulted,
+    and the `Path` built here names a file nothing opens.
 
     Split on the **right**: a filename may contain "|", and the two fields
     after it — the truncated mtime and the size — never do. An identity that
@@ -191,9 +191,9 @@ def load_embedding_matrix_from_poses(poses, args, root, prefix=()):
         # onto the root yields that path — which is the right answer for a
         # model the collection does not contain.
         f = Path(root) / parts[0]
-        p = cache_dir / (cache_key_from_identity(
-            ident, args, pose.embed_cache_token(entry, args.up_axis)) + ".npy")
-        if not p.exists():
+        p = cached_embeds(cache_dir, ident, args,
+                          pose.embed_cache_token(entry, args.up_axis))
+        if p is None:
             missing += 1
             continue
         row = (_recency(ident, parts), f, ident, p)
