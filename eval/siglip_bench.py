@@ -7,6 +7,9 @@ where preprocessing runs, and whether the image forward can be compiled. This
 harness measures all three on the real renders rather than noise, and never
 touches a knob that would move the embeddings.
 
+The phases about CPU preprocessing (prep, overlap, prefetch) describe images
+that need a resize: `embed_images` looks native-size ones up on the GPU.
+
 Phases (each selectable: `siglip_bench.py sweep compile prep`):
   sweep    img/s vs batch size, full path (`embed_images`) and
            forward-only on pre-preprocessed tensors. The gap is preprocessing.

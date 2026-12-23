@@ -397,7 +397,7 @@ def test_images_the_table_does_not_cover_go_through_the_processor():
 @pytest.mark.parametrize("proc", [
     # per-channel means, as CLIP's processor has
     FakeImageProcessor(lambda chw: chw - torch.tensor([1., 2., 3.])[:, None, None]),
-    # by row: an unshuffled probe repeats down the columns and misses this
+    # by row: an unshuffled probe's rows differ by a constant, which hides this
     FakeImageProcessor(lambda chw: chw.roll(1, dims=-2)),
     FakeImageProcessor(lambda chw: chw[..., 1:, 1:]),
     FakeImageProcessor(extra=["pixel_attention_mask"]),

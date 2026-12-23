@@ -280,7 +280,7 @@ class Preprocessor:
     def look_up(self, u8: torch.Tensor) -> torch.Tensor:
         """The processor's `pixel_values` for `upload`'s bytes."""
         # `permute` alone keeps the channels-last strides, and the same pixels
-        # in that layout come out of the patch convolution slightly different.
+        # in that layout come out of the forward slightly different.
         return self.table[u8.int()].permute(0, 3, 1, 2).contiguous()
 
     def __call__(self, images):

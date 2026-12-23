@@ -32,9 +32,8 @@ back. The end-to-end row is the number to quote. Peak 4060 memory is unchanged
 ## Nothing moves
 
 The tensor handed to the model has the processor's values, dtype and strides.
-Strides count: a bare `permute` leaves the channels-last layout, the patch
-convolution takes another path, and equal pixels embed differently on 90 of 90
-eager calls (max difference 7.3e-04).
+Strides count: a bare `permute` leaves the channels-last layout, and equal
+pixels then embed differently on 90 of 90 eager calls (max difference 7.3e-04).
 
 | check | byte-identical |
 |---|---|
