@@ -105,7 +105,7 @@ def main():
             print(f"[{i}/{len(sample)}] {f.stem}: load failed ({e})")
             rows.append({"file": str(f), "stem": f.stem, "error": str(e)})
             continue
-        geo = pose.up_axis_scores(lm.mesh)
+        geo = pose.up_axis_scores(lm.tris)
         gi, ratio, best = pose.rank_up_scores(geo)
         tiles = [Image.fromarray(t) for t in rig.pose_sheet_tiles(r, lm)]
         sheet = out / f"{i:03d}_{f.stem}.png"

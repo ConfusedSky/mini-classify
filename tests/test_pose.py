@@ -15,33 +15,95 @@ from src import pose
 REPO = Path(__file__).resolve().parent.parent
 
 
-def prepared(mesh):
+def triangles(mesh):
+    return np.asarray(mesh.vertices, np.float32)[np.asarray(mesh.triangles)]
+
+
+def soup(tris):
+    tris = np.asarray(tris, np.float32)
+    return o3d.geometry.TriangleMesh(
+        o3d.utility.Vector3dVector(tris.reshape(-1, 3).astype(float)),
+        o3d.utility.Vector3iVector(np.arange(3 * len(tris)).reshape(-1, 3)))
+
+
+def scores_through_open3d(mesh, n_samples=4000):
+    """How every score in a pose cache written before `up_axis_scores` read
+    arrays was made, and so what it still has to return."""
     mesh.compute_vertex_normals()
-    return mesh
+    o3d.utility.random.seed(pose.SAMPLE_SEED)
+    pcd = mesh.sample_points_uniformly(n_samples, use_triangle_normal=True)
+    pts, normals = np.asarray(pcd.points), np.asarray(pcd.normals)
+    scores = []
+    for up in pose.UP_CANDIDATES:
+        h = pts @ up
+        extent = h.max() - h.min()
+        scores.append(0.0 if extent <= 0 else float(np.mean(
+            (h < h.min() + 0.02 * extent) & (normals @ up < -0.9))))
+    return np.array(scores)
+
+
+@pytest.mark.parametrize("name", ["bunny", "torus", "blocky_building"])
+def test_up_axis_scores_are_open3ds(name):
+    mesh = o3d.io.read_triangle_mesh(str(REPO / "test-stls" / f"{name}.stl"))
+    want = scores_through_open3d(mesh)
+    assert want.max() > 0
+    assert np.array_equal(pose.up_axis_scores(triangles(mesh)), want)
+
+
+NAN = float("nan")
+LINE = [(0, 0, 0), (1, 1, 1), (2, 2, 2)]
+FLAT = [(0, 0, 0), (0, 1, 0), (1, 0, 0)]
+
+
+@pytest.mark.parametrize("tris", [
+    [FLAT],                                       # one triangle: a draw fewer
+    [FLAT, [(0, 0, 1), (1, 0, 1), (0, 1, 1)]],
+    [LINE, LINE],                                 # no area anywhere
+    [[(3, 3, 3)] * 3] * 4,                        # one point
+    [LINE, FLAT, LINE],                           # no area here and there
+    [FLAT, [(0, 0, NAN), (1, 0, 1), (0, 1, 1)]],
+    [[(0, 0, NAN), (1, 0, 1), (0, 1, 1)], FLAT],
+    [FLAT, [(0, 0, float("inf")), (1, 0, 1), (0, 1, 1)], FLAT],
+], ids=["one", "two", "lines", "point", "some-lines", "nan", "nan-first", "inf"])
+def test_up_axis_scores_are_open3ds_for_a_broken_mesh(tris):
+    """A binary STL whose header count is right is read whatever its corners
+    hold, so these reach the sampler and always have."""
+    tris = np.array(tris, np.float32)
+    assert np.array_equal(pose.up_axis_scores(tris), scores_through_open3d(soup(tris)))
+
+
+def test_the_sampler_agrees_with_open3d_across_chunks():
+    rng = np.random.default_rng(3)
+    tris = (rng.normal(size=(2 * pose.AREA_CHUNK + 9, 1, 3)) * 40
+            + rng.normal(size=(2 * pose.AREA_CHUNK + 9, 3, 3))).astype(np.float32)
+    tris[:4000, :, 2] = -200                      # a base worth finding
+    want = scores_through_open3d(soup(tris))
+    assert want[0] > 0
+    assert np.array_equal(pose.up_axis_scores(tris), want)
 
 
 def test_cone_up_is_decisive():
     # a cone has exactly one flat face (its base) -> unambiguous print base
-    cone = prepared(o3d.geometry.TriangleMesh.create_cone(radius=0.5, height=2.0))
-    up, ratio, best = pose.detect_up_axis(cone)
+    cone = o3d.geometry.TriangleMesh.create_cone(radius=0.5, height=2.0)
+    up, ratio, best = pose.detect_up_axis(triangles(cone))
     assert np.allclose(up, [0, 0, 1])
     assert best > pose.ABS_SCORE_FLOOR
     assert ratio < 0.6
 
 
 def test_rotated_cone_finds_new_up():
-    cone = prepared(o3d.geometry.TriangleMesh.create_cone(radius=0.5, height=2.0))
+    cone = o3d.geometry.TriangleMesh.create_cone(radius=0.5, height=2.0)
     # Rx(-90deg) maps the model's up (+Z) onto +Y
     cone.rotate(o3d.geometry.get_rotation_matrix_from_xyz((-np.pi / 2, 0, 0)),
                 center=(0, 0, 0))
-    up, ratio, best = pose.detect_up_axis(cone)
+    up, ratio, best = pose.detect_up_axis(triangles(cone))
     assert np.allclose(up, [0, 1, 0])
 
 
 def test_cylinder_is_ambiguous():
     # flat cap on both ends: +Z and -Z score the same -> ratio ~ 1
-    cyl = prepared(o3d.geometry.TriangleMesh.create_cylinder(radius=0.5, height=2.0))
-    up, ratio, best = pose.detect_up_axis(cyl)
+    cyl = o3d.geometry.TriangleMesh.create_cylinder(radius=0.5, height=2.0)
+    up, ratio, best = pose.detect_up_axis(triangles(cyl))
     assert abs(float(up @ np.array([0.0, 0.0, 1.0]))) > 0.99  # either cap wins
     assert ratio > 0.6
 
@@ -1350,10 +1412,8 @@ def test_importing_pose_does_not_import_torch_or_src_peers():
     inspect sys.modules.
 
     **open3d counts too**, and did not until review caught the gap
-    (2026-08-19): the table permits it only inside `up_axis_scores`, and both
-    functions that moved here from `renderer` are pure numpy precisely so that
-    stays true. Without this clause the whole premise of the move rested on a
-    manual check nobody would rerun."""
+    (2026-08-19): everything here is pure numpy, `up_axis_scores` included, and
+    without this clause that rested on a manual check nobody would rerun."""
     allowed = "{'src', 'src.pose', 'src.identity'}"
     code = ("import sys; from src import pose; "
             "bad = [k for k in sys.modules if k in ('torch', 'open3d') "

@@ -4,10 +4,12 @@ child, data_structures.md §Renderer-child mesh residency).
 
 Hard constraints this module is built around (CLAUDE.md):
 
-* The `OffscreenRenderer` is created once and **never destroyed** — Filament
-  throws from a destructor, so teardown aborts. The child exits via
-  `os._exit(0)` (render_child.py) precisely so interpreter teardown never
-  reaches it. There is no `close()` here on purpose.
+* The scene is created once and **never destroyed**, whichever `make_scene`
+  picks: our Filament module when it has been built (`src/filament_scene.py`),
+  Open3D's `OffscreenRenderer` when not. Filament throws from the latter's
+  destructor, so teardown aborts. The child exits via `os._exit(0)`
+  (render_child.py) precisely so interpreter teardown never reaches it. There
+  is no `close()` here on purpose.
 * The classification views turn **the geometry**, never the camera (I11). The
   ambient fill is a world-fixed environment map and this Open3D build exposes
   no `set_indirect_light_rotation`, so carrying the rotation in the cameras
@@ -44,6 +46,7 @@ already in its memory. The CLI still reads `RENDER_FORMATS` for
 `--render-format`'s choices, inside `main()` so that its module scope stays
 open3d-free (interfaces.md's import table).
 """
+import os
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,7 +56,7 @@ import open3d as o3d
 import open3d.visualization.rendering as rendering
 from PIL import Image
 
-from src import pose
+from src import filament_scene, pose
 from src.identity import render_key
 from src.loader import LoadedMesh
 from src.messages import RenderConfig
@@ -63,6 +66,7 @@ from src.messages import RenderConfig
 # another is not tight — it is wrong in whichever direction the two differ.
 FOV_DEG = 45.0
 
+CLAY_GREY = 0.7
 SUN_INTENSITY = 90000.0
 # Ambient fill. The sun is the only light Filament gives us here —
 # add_directional_/point_/spot_light all return True and then render as a
@@ -171,6 +175,25 @@ def rotated_cams(R, center, radius, angles):
     return cams
 
 
+def far_plane(center, eye):
+    """Open3D's default far plane is not a function of the shot: it reads the
+    camera's previous position and the bounds of every mesh ever added, and a
+    far enough one drops cast shadows. Ten orbit distances clears any mesh the
+    camera frames; a hundred already loses some shadows. The + 1 keeps it past
+    the near plane for a degenerate mesh."""
+    return 10 * float(np.linalg.norm(eye - center)) + 1
+
+
+def bounds(tris):
+    """(low, high) corners of the box around the triangles. One axis at a time,
+    which is several times faster than numpy's `min(axis=0)`. A NaN counts only
+    in the first corner, as in Open3D's `get_min_bound`."""
+    axes = tris.reshape(-1, 3).T
+    low = [np.minimum(x[0], np.fmin.reduce(x)) for x in axes]
+    high = [np.maximum(x[0], np.fmax.reduce(x)) for x in axes]
+    return np.array(low, float), np.array(high, float)
+
+
 def make_offscreen(size):
     """The one `OffscreenRenderer`, scene rig included (key light from above
     plus ambient fill — meshes are rotated into Z-up world space before
@@ -186,23 +209,89 @@ def make_offscreen(size):
     return renderer
 
 
-def tensor_mesh(mesh):
+def flat_normals(tris):
+    """Each triangle's unit normal at its three corners, as Open3D's
+    `compute_vertex_normals` gives a mesh that shares no vertices."""
+    a, b, c = tris.astype(np.float64).transpose(1, 0, 2)
+    n = np.cross(b - a, c - a)
+    length = np.linalg.norm(n, axis=1, keepdims=True)
+    n = np.divide(n, length, out=np.zeros_like(n), where=length > 0)
+    return np.repeat(n.astype(np.float32), 3, axis=0)
+
+
+def tensor_mesh(lm: LoadedMesh):
     """The mesh as float32 tensors, which is what gets uploaded. Open3D packs a
     legacy mesh into one interleaved vertex buffer and a tensor mesh into one
     buffer per attribute, and the second draws faster."""
     tensor = o3d.core.Tensor.from_numpy
     out = o3d.t.geometry.TriangleMesh(
-        tensor(np.asarray(mesh.vertices).astype(np.float32)),
-        tensor(np.asarray(mesh.triangles).astype(np.uint32)))
-    out.vertex.normals = tensor(np.asarray(mesh.vertex_normals).astype(np.float32))
+        tensor(lm.tris.reshape(-1, 3)),
+        tensor(np.arange(3 * len(lm.tris), dtype=np.uint32).reshape(-1, 3)))
+    out.vertex.normals = tensor(flat_normals(lm.tris) if lm.normals is None
+                                else lm.normals.reshape(-1, 3))
     return out
+
+
+class Open3DScene:
+    """The meshes on the GPU and the one that shows, through Open3D's
+    `OffscreenRenderer`. `filament_scene.FilamentScene` has the same methods
+    and draws the same images in under half the time, but has to be compiled;
+    this one always runs."""
+
+    def __init__(self, size: int):
+        self._renderer = make_offscreen(size)               # never destroyed
+        self._material = rendering.MaterialRecord()
+        self._material.shader = "defaultLit"
+        self._material.base_color = [CLAY_GREY] * 3 + [1.0]
+        self._visible: str | None = None
+
+    def add(self, name: str, lm: LoadedMesh) -> None:
+        self._renderer.scene.add_geometry(name, tensor_mesh(lm), self._material)
+
+    def show(self, name: str) -> None:
+        """Show this mesh and hide the last. Hidden, never removed: re-showing
+        is about ten times cheaper than uploading again."""
+        if self._visible not in (None, name):
+            self._renderer.scene.show_geometry(self._visible, False)
+        self._renderer.scene.show_geometry(name, True)
+        self._visible = name
+
+    def turn(self, name: str, R) -> None:
+        transform = np.eye(4)
+        transform[:3, :3] = R
+        self._renderer.scene.set_geometry_transform(name, transform)
+
+    def remove(self, name: str) -> None:
+        self._renderer.scene.remove_geometry(name)
+        if self._visible == name:
+            self._visible = None
+
+    def shoot(self, cams, fars, fov: float) -> list[np.ndarray]:
+        images = []
+        for (center, eye, up, sun), far in zip(cams, fars):
+            self._renderer.setup_camera(fov, center, eye, up, far_clip=far)
+            self._renderer.scene.scene.set_sun_light(sun, [1.0, 1.0, 1.0], SUN_INTENSITY)
+            images.append(np.asarray(self._renderer.render_to_image()).copy())
+        return images
+
+
+def make_scene(size: int):
+    """Our Filament module's scene, or Open3D's when that cannot be had.
+    MINI_RENDERER=open3d asks for the second, to compare the two."""
+    if os.environ.get("MINI_RENDERER") != "open3d":
+        try:
+            return filament_scene.FilamentScene(size, CLAY_GREY, SUN_INTENSITY,
+                                                FILL_INTENSITY)
+        except filament_scene.Unavailable as e:
+            print(f"Drawing with Open3D, about twice as slow: {e}", flush=True)
+    return Open3DScene(size)
 
 
 @dataclass
 class ResidentMesh:
-    mesh: o3d.geometry.TriangleMesh  # host-side, never mutated. Holding it is
-                                     # what saves the parse on a residency hit,
-                                     # and what `nbytes` accounts for
+    mesh: LoadedMesh               # host-side, never mutated. Holding it is
+                                   # what saves the parse on a residency hit,
+                                   # and what `nbytes` accounts for
     center: np.ndarray             # of the mesh as loaded; both passes frame on it
     radius: float                  # the pose tiles' orbit
     nbytes: int
@@ -219,12 +308,8 @@ class Renderer:
 
     def __init__(self, cfg: RenderConfig):
         self.cfg = cfg
-        self._renderer = make_offscreen(cfg.render_size)    # never destroyed
-        self._material = rendering.MaterialRecord()
-        self._material.shader = "defaultLit"
-        self._material.base_color = [0.7, 0.7, 0.7, 1.0]
+        self.scene = make_scene(cfg.render_size)            # never destroyed
         self.resident: OrderedDict[str, ResidentMesh] = OrderedDict()
-        self._visible: str | None = None
 
     # --- residency -----------------------------------------------------------
 
@@ -258,27 +343,22 @@ class Renderer:
             if lm is None:
                 raise ValueError(f"index {index} not resident and no mesh given")
             self._evict_for(lm.nbytes)
-            bounds = lm.mesh.get_axis_aligned_bounding_box()
+            low, high = bounds(lm.tris)
+            if not ((high >= low).all() and (high > low).any()):
+                raise ValueError("the mesh's bounds are a point or not a number")
             rm = ResidentMesh(
-                mesh=lm.mesh,
-                center=np.asarray(bounds.get_center(), dtype=float),
+                mesh=lm,
+                center=(low + high) * 0.5,
                 # The pose path's framing, and only its: fixed 1.4x extent
                 # norm, deliberately not the tight fit `views` uses. Pose
                 # accuracy was tuned on these pixels and measures insensitive
                 # to framing, so there is nothing to buy and a cache to lose.
-                radius=float(np.linalg.norm(bounds.get_extent()) * 1.4),
+                radius=float(np.linalg.norm(high - low) * 1.4),
                 nbytes=lm.nbytes, in_flight=False)
             self.resident[name] = rm
         rm.in_flight = pin
         self.resident.move_to_end(name)                     # LRU touch (D14)
         return rm
-
-    def _hide_visible(self) -> None:
-        """Hide whatever is showing: one geometry renders at a time. Hidden,
-        never removed — re-show is 34 ms against 369 ms remove+re-add."""
-        if self._visible is not None:
-            self._renderer.scene.show_geometry(self._visible, False)
-            self._visible = None
 
     def _show(self, lm: LoadedMesh | None, index: int, pin: bool):
         """`_admit`, then make the mesh *as loaded* the visible geometry,
@@ -286,12 +366,9 @@ class Renderer:
         rm = self._admit(lm, index, pin)
         name = self._name(index)
         if not rm.uploaded:
-            self._renderer.scene.add_geometry(name, tensor_mesh(rm.mesh), self._material)
+            self.scene.add(name, rm.mesh)
             rm.uploaded = True
-        if self._visible != name:
-            self._hide_visible()
-        self._renderer.scene.show_geometry(name, True)
-        self._visible = name
+        self.scene.show(name)
         return rm.center, rm.radius
 
     def _evict_for(self, incoming: int) -> None:
@@ -307,31 +384,18 @@ class Renderer:
             if rm.in_flight:
                 continue
             if rm.uploaded:                                 # `views` may have
-                self._renderer.scene.remove_geometry(name)  # removed it already.
-            del self.resident[name]                         # Geometry, never the
-                                                            # renderer
+                self.scene.remove(name)                     # removed it already
+            del self.resident[name]
             total -= rm.nbytes
-            if self._visible == name:
-                self._visible = None
 
     # --- rendering -----------------------------------------------------------
 
     def _shoot(self, cams) -> list[np.ndarray]:
         """One image per (center, eye, up, sun) of what is visible. Arrays,
         not PIL: arrays are what cross the boundary (data_structures.md)."""
-        images = []
-        for center, eye, up, sun in cams:
-            # Open3D's default far plane is not a function of this shot: it
-            # reads the camera's previous position and the bounds of every mesh
-            # ever added, and a far enough one drops cast shadows. Ten orbit
-            # distances clears any mesh the camera frames; a hundred already
-            # loses some shadows. The + 1 keeps it past the near plane for a
-            # degenerate mesh.
-            far = 10 * float(np.linalg.norm(eye - center)) + 1
-            self._renderer.setup_camera(FOV_DEG, center, eye, up, far_clip=far)
-            self._renderer.scene.scene.set_sun_light(sun, [1.0, 1.0, 1.0], SUN_INTENSITY)
-            images.append(np.asarray(self._renderer.render_to_image()).copy())
-        return images
+        cams = list(cams)
+        return self.scene.shoot(cams, [far_plane(center, eye) for center, eye, _, _ in cams],
+                                FOV_DEG)
 
     def _shoot_rotated(self, R, center, radius, angles) -> list[np.ndarray]:
         """The pose path's shot (`pose_tiles`): `rotated_cams`, then fire. The
@@ -375,17 +439,13 @@ class Renderer:
         # Tight per-view fit, not one orbit radius: the mesh's own silhouette
         # sets each view's distance, so an elongated model is seen close end-on
         # and far broadside (LEARNINGS 2026-08-29, the renderer pilot).
-        cams = tight_view_cams(R, np.asarray(rm.mesh.vertices), center, angles)
-        turn = np.eye(4)
-        turn[:3, :3] = R
-        scene = self._renderer.scene
+        cams = tight_view_cams(R, rm.mesh.tris.reshape(-1, 3), center, angles)
         try:
-            scene.set_geometry_transform(name, turn)
+            self.scene.turn(name, R)
             return self._shoot(cams)
         finally:
-            scene.remove_geometry(name)
+            self.scene.remove(name)
             rm.uploaded = False
-            self._visible = None
 
     # --- saving (the child owns writing renders — data_structures Q2) --------
 

@@ -123,8 +123,7 @@ def as_loaded(mesh, file="<mesh>") -> LoadedMesh:
     """
     if isinstance(mesh, LoadedMesh):
         return mesh
-    return LoadedMesh(file=Path(file), mesh=mesh,
-                      nbytes=loader.mesh_nbytes(mesh))
+    return loader.from_open3d(mesh, file)
 
 
 def index() -> int:

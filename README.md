@@ -29,6 +29,8 @@ again.
   Open3D/Filament for rendering. On the development machine those are two
   different devices — rendering on an AMD iGPU, SigLIP on an RTX 4060 — which
   is a measured win, not a requirement.
+* Optionally g++, for `.venv/bin/python build_filament.py`: a small module that
+  draws the same images in about half the time. Without it Open3D draws them.
 * Somewhere with STL files. The library is not in the repo.
 
 ## Use

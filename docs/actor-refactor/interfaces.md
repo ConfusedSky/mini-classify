@@ -31,7 +31,11 @@ front of it, that is said inline.
 src/messages.py      the frozen dataclasses; imports pose (for Pose)
 src/transport.py     Transport protocol + MpQueueTransport
 src/loader.py        LoadedMesh + get()                    [child only]
-src/renderer.py      Renderer: tiles, views, residency     [child only]
+src/renderer.py      Renderer: tiles, views, residency; Open3DScene
+                                                           [child only]
+src/filament_scene.py
+                     the same scene on Filament itself, when build_filament.py
+                     has built filament_scene.cpp          [child only]
 src/render_child.py  child process entry: loader+renderer  [child only]
 src/cache_checker.py route(): the admission decision
 src/poser.py         ensemble + continuations + arbiter calls
@@ -84,18 +88,18 @@ Two conventions, because both have already caused confusion between sessions:
   implies the dependency.** That is the reviewable test, not "module X defers
   Y": deferral does not remove a cost, it moves it onto callers — and the set
   of newly-charged callers is empty exactly when they could not have called the
-  function without the dependency in the first place. `up_axis_scores(mesh)`
-  qualifies (you cannot hold an Open3D mesh without open3d); a function taking
+  function without the dependency in the first place. A function taking an
+  Open3D mesh qualifies (you cannot hold one without open3d); a function taking
   a *path* and reaching for open3d would not, and would reintroduce the
   `DEFAULT_MODEL` shape while looking compliant. Check the argument type, not
   the import's position.
 
 | module | may import | must NOT import | because |
 |---|---|---|---|
-| child side (`loader`, `renderer`, `render_child`) | open3d, PIL, numpy, `messages`, pose | **torch** | SigLIP lives in the parent; a torch import in the child costs VRAM and startup for nothing. **This binds `classify_stls.py` too** (wave 2, measured): `spawn` re-executes `__main__` in the child, so a module-scope torch import in the CLI would land in the render child — the CLI imports torch only inside function bodies. Since the eval-debt cleanup the CLI goes further and keeps open3d/numpy/PIL out of its module scope too (`pose` and `renderer` are imported inside `main`/`resolve_pose_vlm`), so `import classify_stls` adds 138 modules rather than 2605 |
+| child side (`loader`, `renderer`, `filament_scene`, `render_child`) | open3d, PIL, numpy, `messages`, pose | **torch** | SigLIP lives in the parent; a torch import in the child costs VRAM and startup for nothing. **This binds `classify_stls.py` too** (wave 2, measured): `spawn` re-executes `__main__` in the child, so a module-scope torch import in the CLI would land in the render child — the CLI imports torch only inside function bodies. Since the eval-debt cleanup the CLI goes further and keeps open3d/numpy/PIL out of its module scope too (`pose` and `renderer` are imported inside `main`/`resolve_pose_vlm`), so `import classify_stls` adds 138 modules rather than 2605 |
 | `poser` | torch (one conversion), numpy, pose, PIL (contact sheet) | open3d renderer calls | the Poser consumes geometry *scores* (computed child-side) and tiles, never the mesh itself |
 | `embedder` | torch, transformers | — | the only owner of models |
-| `pose` | numpy, PIL, `identity`; **open3d only inside `up_axis_scores`** | torch, **any other `src/` module** | the standing rule, unchanged by the move: `pose` is the leaf both sides import (the child for `up_axis_scores`, the Poser for `combine_up`, `messages` for `Pose`), so it must depend on nothing in the pipeline. Living in `src/` makes it a sibling of its importers, not a peer that may import back. open3d is *deferred* because it was charging 2596 modules to every light consumer — `embed_store` → `cluster_models` loaded a rendering library to read `.npy` files. It qualifies under the signature-implies-dependency test above, and **only `up_axis_scores` does**: any new open3d user here must take a mesh, or the import moves to the caller and the rule is broken without the deferred import moving at all. `import src.pose` adds 196 modules, not 2596. `view_angles` and `rotation_to_z_up` moved here from `renderer` (2026-08-19) and are pure numpy — the second was two open3d calls (`Rx(π)` and Rodrigues) that never touched a mesh, so the rendering library was never the point; it keeps a table of the six exact matrices rather than computing them, because that function decides the pixels of every non-`+Z` render and Rodrigues lands ~5e-17 off in the entries that should be zero. The table was transcribed from open3d's construction, noise included, until the 2026-08-31 rebuild regenerated every embedding it had to stay bit-identical to (docs/cache-rebuild.md §1); `identity.RECIPE_VERSION` is what makes a change to it visible in the key now |
+| `pose` | numpy, PIL, `identity` | torch, open3d, **any other `src/` module** | the standing rule, unchanged by the move: `pose` is the leaf both sides import (the child for `up_axis_scores`, the Poser for `combine_up`, `messages` for `Pose`), so it must depend on nothing in the pipeline. Living in `src/` makes it a sibling of its importers, not a peer that may import back. open3d stays out because it was charging 2596 modules to every light consumer — `embed_store` → `cluster_models` loaded a rendering library to read `.npy` files; `import src.pose` adds 196. `up_axis_scores` was the last user, through a deferred import, until 2026-12-22: it now takes the triangle array and draws Open3D's sample points itself, and `tests/test_pose.py` holds it to Open3D's answer. `view_angles` and `rotation_to_z_up` moved here from `renderer` (2026-08-19) and are pure numpy — the second was two open3d calls (`Rx(π)` and Rodrigues) that never touched a mesh, so the rendering library was never the point; it keeps a table of the six exact matrices rather than computing them, because that function decides the pixels of every non-`+Z` render and Rodrigues lands ~5e-17 off in the entries that should be zero. The table was transcribed from open3d's construction, noise included, until the 2026-08-31 rebuild regenerated every embedding it had to stay bit-identical to (docs/cache-rebuild.md §1); `identity.RECIPE_VERSION` is what makes a change to it visible in the key now |
 | `identity` | stdlib only | **anything in `src/`, and any third-party import** | the deepest leaf: every cache keys on it (invariant 2), `pose` imports it, and a leaf below the leaf must cost nothing to import anywhere — parent, child, or a bare test |
 | `cachedir` | stdlib, `naming`, `identity` | **torch, open3d, numpy, PIL** | the CLI imports it at module scope, so the first row's `spawn` argument binds it too; and the read-only tools (`cluster_models.py`) must be able to find their way around a cache without loading a model. The rule binds this module's *callers*, not only its module scope: a deferred import still lands in whoever calls the function, so `add_cache_args` importing `--model`'s default from `embedder` put torch into `cluster_models.py` and `migrate_cache_keys.py` the moment they built a parser (836 modules, ~0.9 s — measured and fixed 2026-08-18). `DEFAULT_MODEL` lives in `identity` with `DEFAULT_ELEVATIONS` now, one copy on the stdlib side of the line, and nothing here imports outside the rule at any scope. `done` imports `view_config` from here rather than owning it, for the same reason |
 | `query` | numpy, stdlib | **torch, `done`, anything holding a model** | the query path both `test_categories.py` and the API server (docs/api/surface.md) call, and the reason it is a module rather than a REPL function: two consumers, one formula. `pool_sims` lived in `done` until 2026-08-19, which meant a tool wanting to pool an array imported the pipeline's terminal stage — torch, csv, the transport — to get it. The dependency runs the other way now: `done` imports the pooling it scores with, because scoring is a leaf and the stage that scores is its consumer. Text embedding stays the caller's (it hands in a `(dim, n_texts)` matrix), which is what keeps torch out: `import src.query` adds 135 modules, all numpy, with torch and open3d absent from `sys.modules` — `tests/test_query.py` asserts that absence in a subprocess so the rule fails loudly rather than drifting |
@@ -104,8 +108,8 @@ Two conventions, because both have already caused confusion between sessions:
 | `embed_store` | numpy, `pose`, `cachedir`, `identity`, `naming` | **torch** | the read side of what `done` writes. `cluster_models.py` clusters cached vectors and never loads SigLIP; keeping torch out of this module is what lets it stay that way. `naming` (stdlib-only) is for the manifest loader, which must apply the walk's `skip()` vocabulary or resurrect models a filter change removed |
 | `messages` | pose, numpy; torch **under `TYPE_CHECKING` only**, with `from __future__ import annotations` | a module-scope `import torch` | the child unpickles its tasks from `messages` — a real torch import there hands the child exactly the dependency the first row forbids (I8). The two tensor-typed messages never cross a queue, so the name is annotation-only |
 
-(pose.py imports open3d for `up_axis_scores`, so the parent transitively
-imports open3d too — import only; no renderer is ever created parent-side.)
+(The parent still imports open3d, through `renderer.RENDER_FORMATS` in the
+CLI's `main` — import only; no renderer is ever created parent-side.)
 
 ## The wiring
 
@@ -331,9 +335,15 @@ terminates it. Conventions:
 * `Release(file, index)` clears a resident mesh's `in_flight` flag, dropping
   it to normal LRU eligibility; unknown or already-cleared indices are a
   no-op, which is what lets the parent send it unconditionally (K1).
+* What draws is `renderer.make_scene`'s choice: `filament_scene.FilamentScene`
+  when the module is built for the installed Open3D, `renderer.Open3DScene`
+  otherwise, with one printed line saying why. Both take the same calls (`add`,
+  `show`, `turn`, `remove`, `shoot`) and draw the same images, so nothing above
+  them knows which one runs and no cache key records it
+  (docs/learnings/2026-12-22-our-own-filament-module.md).
 * `EndOfInput` terminates the loop — and `run_child` then flushes
   stdout/stderr and exits with **`os._exit(0)`**, never by returning (K2):
-  interpreter teardown would destroy the `OffscreenRenderer`, and teardown
+  interpreter teardown would destroy an `OffscreenRenderer`, and teardown
   is the one thing this repo has a hard constraint about (CLAUDE.md:
   renderers live for the process lifetime, never destroyed — the abort is
   Filament throwing from a destructor). The stdio flush matters because
