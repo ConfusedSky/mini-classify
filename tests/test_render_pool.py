@@ -212,6 +212,38 @@ def test_only_the_task_that_killed_a_child_is_not_sent_on(pool):
     assert {m.index for m in got if isinstance(m, PoseTiles)} == {0, 1, 3, 4, 5}
 
 
+def test_a_release_is_no_task_when_the_killer_is_looked_for(pool):
+    """Every retired file sends one. Counted, they would put the child ahead of
+    the tasks it was sent, and the killer would be sent on."""
+    p = pool(2, {(0, "EmbedRenderTask"): "die"})
+    for i in range(8):
+        p.send(pose_task(i))            # 0, 2, 4 and 6 to one child
+    for _ in range(8):
+        take(p)
+    p.send(view_task(2))                # drawn, and unsent when it dies
+    p.send(Release(f(6), 6))
+    p.send(view_task(0))
+    p.send(view_task(4))
+    p.procs[0].join(30)
+    got = [take(p) for _ in range(3)]
+    assert [m.files for m in got if isinstance(m, ChildLost)] == [((0, f(0)),)]
+    assert {m.index: m.views[0] for m in got if isinstance(m, EmbedViews)} == {
+        i: (p.pid[0], False) for i in (2, 4)}
+
+
+def test_a_task_sent_on_to_a_child_that_is_dead_too_moves_again(pool):
+    p = pool(3, {(0, "PoseRenderTask"): "die"})
+    p.procs[1].kill()
+    p.procs[1].join(30)                 # and nobody has asked yet
+    for i in range(6):
+        p.send(pose_task(i))
+    p.procs[0].join(30)
+    got = [take(p) for _ in range(7)]
+    assert sorted(m.files for m in got if isinstance(m, ChildLost)) == [
+        (), ((0, f(0)),)]
+    assert sorted(m.index for m in got if isinstance(m, PoseTiles)) == [1, 2, 3, 4, 5]
+
+
 def test_a_child_that_dies_before_any_task_costs_no_file(pool):
     p = pool(2)
     p.procs[0].kill()                   # still starting up

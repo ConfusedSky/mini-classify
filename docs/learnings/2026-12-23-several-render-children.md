@@ -104,10 +104,10 @@ the rest by name today; `balanced`). `embed-cache512` itself scores 0.8801:
 | the base branch, files reversed | 0.8664 | 0.8745 | 9.11 |
 | three children | 0.8639, 0.8660 | 0.8691, 0.8711 | 9.07, 9.14 |
 
-Two runs of the pool differ by 0.002 between themselves, and sit up to 0.006
-below the two references. That is close to the scatter but on the same side four
-times out of four, so a loss of a few thousandths is not ruled out. The vectors
-give no reason for one: they drift from `embed-cache512` by a median 1 - cosine of
+Two runs of the pool differ by 0.002 between themselves. As is, the second sits
+within that of the references; with unjudged results dropped, both sit 0.003 to
+0.006 below. Two runs do not settle it, so a loss of a few thousandths is not ruled
+out. The vectors give no reason for one: they drift from `embed-cache512` by a median 1 - cosine of
 6.7e-04 in the first run, against 9.2e-04 for the reversed base.
 
 ## When things go wrong
@@ -116,7 +116,7 @@ The real CLI on 16 files with three children, interrupted at the sixth forward:
 
 | | outcome |
 |---|---|
-| one child SIGKILLed, view forwards running | no error row, 16 finished: it was between files, and the one it owed went to another child |
+| one child SIGKILLed, view forwards running | no error row, 16 finished: the one task it owed had not been started and went to another child |
 | one child SIGKILLed, tile forwards running | 1 error row, 15 finished |
 | one child SIGSTOPped, `STALL_S` cut to 15 s | 1 error row, 15 finished, 15.4 s to the end of the run |
 | Ctrl-C to the process group | no error rows, finished files written, exit in 5.2 s, as with one child |
@@ -149,11 +149,11 @@ The child now counts the tasks it takes in shared memory, which outlives a SIGKI
 The 24 heaviest STLs of a 602-model local copy of the collection, 75 to 221 MB on
 disk, `so400m-patch16-512`, one run each on a machine with 46 GiB. Peaks, in GiB:
 
-| children | window | children's PSS | iGPU GTT above idle | both at once | least left available | swap taken |
+| children | window | children's PSS | iGPU GTT above idle | both at once | available, before and least | swap taken |
 |---|---|---|---|---|---|---|
-| 1 | 6 | 4.3 | 3.4 | 7.3 | 18.2 | 1.2 |
-| 2 | 6 | 6.1 | 3.8 | 9.8 | 11.1 | 1.2 |
-| 3 | 7 | 7.7 | 4.8 | 11.9 | 10.2 | 3.0 |
+| 1 | 6 | 4.3 | 3.4 | 7.3 | 26.5, 18.2 | 1.2 |
+| 2 | 6 | 6.1 | 3.8 | 9.8 | 23.8, 11.1 | 1.2 |
+| 3 | 7 | 7.7 | 4.8 | 11.9 | 20.2, 10.2 | 3.0 |
 
 The parent comes on top: 5.5 to 7.4 GiB while SigLIP's weights load, 1.3 to 3.0 for
 most of the run. PSS does not count what was swapped out. An earlier run with
