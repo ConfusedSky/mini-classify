@@ -347,13 +347,15 @@ never pool `hard` into an accuracy.
 ## Performance work not done
 
 - **Should TensorRT's view vectors have their own cache key?** They share the
-  recipe's key today. `--compile` got a key for a drift of similar size, but
-  that was before a cache could mix recipes. For sharing: the drift is a third
-  of a re-render's, and a run that cannot build the engine falls back to torch
-  under the same key. Against: it is a one-directional shift (-0.0018 nDCG@20 on
-  file-name queries) and nothing records which runtime wrote a vector.
-  Splitting needs a flag, recorded in `run-params.json` like `--compile`, and a
-  run that asked for the engine would have to stop rather than fall back.
+  torch tower's key today, eager or `|compiled`. `--compile` got its token for a
+  drift of similar size, before a cache could mix recipes. For sharing: the
+  engine moves a view as far as another draw order does, less than half as far as
+  a fresh render, and a run that cannot build the engine falls back to torch and
+  finds every vector. Against: that is ten times a plain rerun's drift, it leans
+  one way (17 of 1,002 embed-cache512 models change top-1), and nothing records
+  which runtime wrote a vector. Splitting needs a flag, recorded in
+  `run-params.json` like `--compile`, and a run that asked for the engine would
+  have to stop rather than fall back.
   [The view tower in TensorRT](docs/learnings/2026-12-22-the-view-tower-in-tensorrt.md)
 
 - **Raise the thermal ceiling — hardware, not code.** (→ #27) The 4060 is an 80 W

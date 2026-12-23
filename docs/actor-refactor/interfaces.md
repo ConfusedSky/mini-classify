@@ -484,7 +484,7 @@ interchangeable: `cachedir.cached_embeds` is the one lookup, asked by
 
 On CUDA a `ViewTower` first asks `trt_engine.engine_for` for a TensorRT engine
 and runs torch if it gets None (not installed, or the build failed; one printed
-line either way). `--compile` never asks. The engine queues its work on its own
+line either way), and `--compile` then compiles that torch tower. The engine queues its work on its own
 CUDA stream and makes the caller's stream wait for it, so it launches
 asynchronously like a torch forward.
 

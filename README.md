@@ -32,7 +32,7 @@ again.
 * Somewhere with STL files. The library is not in the repo.
 * Optional, for a `--model` with a view recipe on CUDA:
   `uv pip install --python .venv/bin/python tensorrt-cu12 onnx` (6.3 GB) embeds
-  views 1.47x faster. The first run builds an engine (about 25 s) into
+  views 1.5x faster. The first run builds an engine (about 30 s) into
   `~/.cache/mini-classify/`; without the packages, torch does the work.
 
 ## Use

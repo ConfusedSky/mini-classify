@@ -397,11 +397,14 @@ notes at the bottom are amended in place. Open work is tracked separately in
   held-out models. The front view changes for 30%.
 
 - [The view tower in TensorRT](docs/learnings/2026-12-22-the-view-tower-in-tensorrt.md)
-  — 1,002 models of embed-cache512 for drift and search, `sample60` on local
-  NVMe end to end. The 384 px view tower as an optional fp16 engine: **1.47x on
-  the forward**, 1.03x end to end by itself, because half the saving becomes
-  waiting for the render child. Vectors move a third as far as a re-render moves
-  them, but in one direction. The first run spends 25 s building.
+  — the 384 px view tower as an optional fp16 engine: **1.47x on the forward over
+  torch, 1.5x over `torch.compile`**. End to end on `lib120` (local NVMe,
+  `balanced`, `--compile`) **1.27x on top of PRs #34 to #38 and #40, 1.04x on #38
+  alone**, where the 4060 is not what the run waits for. Over 1,002
+  embed-cache512 models its vectors move as far as another draw order moves them,
+  ten times a plain rerun, and in one direction; search shows no effect. The
+  first run spends 25 to 29 s building. A new engine must not be checked on noise
+  images: the tower sees them all as one picture.
 
 ## Evergreen notes
 

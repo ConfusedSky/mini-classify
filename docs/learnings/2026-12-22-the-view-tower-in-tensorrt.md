@@ -1,15 +1,14 @@
 # The 384 px view tower as a TensorRT engine
 
-*2026-12-22. RTX 4060 Laptop, `performance` profile unless said, arbiter off.
-Drift and search quality: 1,002 models of embed-cache512 (8 views, 512 px),
-rendered once through the production `Renderer` and embedded from the same
-arrays by both runtimes. End to end: `sample60`, 60 STLs on local NVMe matched
-to embed-cache512's file sizes, cold cache. `eval/view_engine.py` reruns the
-forward timing and the drift.*
+*2026-12-22 and 23. RTX 4060 Laptop, arbiter off, power profile named beside
+each timing. Drift and search quality: 1,002 models of embed-cache512 (8 views,
+512 px), rendered once through the production `Renderer` and embedded from the
+same arrays by both runtimes. End to end: `sample60` and `lib120`, 60 and 110
+STLs on local NVMe, cold cache.*
 
 A view recipe's tower (`embedder.ViewTower`) runs as a TensorRT fp16 engine when
-the packages are installed. The head, the text tower and the pose tiles stay in
-torch.
+the packages are installed, with or without `--compile`. The head, the text
+tower and the pose tiles stay in torch.
 
     uv pip install --python .venv/bin/python tensorrt-cu12 onnx
 
@@ -17,62 +16,109 @@ That is 6.3 GB. Without it the tower runs in torch and the run says so once.
 
 ## Speed
 
-| 8 views, tower only | ms | |
-|---|---|---|
-| torch fp16 | 216.8 (216.6 to 217.6) | |
-| TensorRT fp16 | 147.2 (145.0 to 149.1) | **1.47x** |
+Tower only, 8 views, runs interleaved, median ms:
 
-Five interleaved rounds after a 30 s soak. 16 views: 1.42x.
+| | torch | `torch.compile` | TensorRT | |
+|---|---|---|---|---|
+| `performance`, 5 rounds | 216.8 | | 147.2 | **1.47x** over torch |
+| `balanced`, 4 rounds | 245.5 | 231.8 | 153.6 | **1.51x** over compiled, 1.60x over torch |
+| `balanced`, a second build, 4 rounds | 263.3 | 241.8 | 164.0 | 1.47x and 1.61x |
 
-**End to end it is worth little by itself: 1.181 to 1.149 s/model, 1.03x, one
-round.** The parent spends 62 ms/model less embedding views, and half of that
-turns into waiting for the render child. The saving becomes wall time only as
-far as the 4060 is what the run waits for.
+16 views: 1.42x over torch (`performance`).
+
+**End to end it is worth 1.27x where the 4060 is what the run waits for, and
+little where it is not.** Seconds per model after the first 8 files, #38 with
+and without the engine:
+
+| on top of | sample | profile | torch | engine | gain |
+|---|---|---|---|---|---|
+| **PRs #34 to #38 and #40, `--compile`, 2 rounds** | `lib120` | `balanced` | 0.312, 0.313 | 0.249, 0.244 | **1.27x** |
+| #38 alone, `--compile`, 1 round | `lib120` | `balanced` | 1.267 | 1.221 | 1.04x |
+| #38 alone, 1 round | `lib120` | `balanced` | 1.347 | 1.318 | 1.02x |
+| #38 alone, 1 round each | `sample60` | `performance`, `balanced` | 1.181, 1.287 | 1.149, 1.187 | 1.03x, 1.08x |
+| #38 and #35, 1 round | `lib120` | `balanced` | 1.066 | 1.022 | 1.04x |
+| #38 and #35, 1 round | `sample60` | `balanced` | 0.895 | 0.867 | 1.03x |
+
+Alone, the pose tiles hold the parent for 700 ms a model and hide most of the
+saving, and part of the rest becomes waiting for the render child. With the
+other PRs in, the driver waited 261 ms a model for the 4060 in torch and 195 ms
+with the engine. The rows with one round are inside or near the spread between
+runs, and those without `--compile` predate #38's refitted head, which costs the
+same. `--compile` is what embed-cache512 records, so the first two rows are what
+a run on it gets.
+
+Poses and top-1 categories, engine against torch: 110 and 109 of 110 on the
+first row in both rounds, 108 and 107 on the second, 60 and 60 of 60 on
+`sample60`. Pose tiles never see the engine; a pose that moves has moved with the
+draw order.
 
 ## What the first run costs
 
-The engine is built on first use, in 25 s (two builds), and that `Embedder`
-takes 30 s to start instead of 5. Later starts take 5.4 s. At 70 ms/model the build pays off
-after about **370 models** when the 4060 is the bottleneck, and after about 800
-at the 32 ms/model measured above. It is stored per machine, in
+The engine is built on first use, in 25 to 29 s, and that `Embedder` takes 30 to
+35 s to start instead of 5. Later starts take 5.4 s. While it builds the process
+peaks at 3,938 MiB of VRAM. The engine is stored per machine, in
 `~/.cache/mini-classify/tensorrt/` (861 MB), and rebuilt when the GPU, the
-TensorRT version, the checkpoint's commit or `trt_engine.BUILD` changes.
+TensorRT version, the checkpoint's commit or `trt_engine.BUILD` changes. The old
+file is deleted, so two environments with different TensorRT versions that take
+turns on one machine rebuild at every turn.
+
+The first run gets that back after about **400 models** where the engine saves
+67 ms a model (the first row above), and after about 600 at the 46 ms of the
+second. Smaller libraries gain on the next run.
 
 VRAM beside the 512 px text and pose tower, 8 views and 12 tiles: 3,828 MiB
 against 3,690 in torch.
 
 ## Drift
 
-| 1 - cosine, 8,016 views | median | p99 | max |
-|---|---|---|---|
-| engine against torch, same pixels | 2.4e-04 | 1.4e-03 | 1.3e-02 |
-| for scale: 512 px tower, the same model rendered again | 7.4e-04 | 3.8e-03 | 1.7e-02 |
+| 1 - cosine | views | median | p99 | max |
+|---|---|---|---|---|
+| engine against torch, same pixels | 8,016 | 3.0e-04 | 1.8e-03 | 1.5e-02 |
+| 512 px tower, the same model rendered again | 8,016 | 7.4e-04 | 3.8e-03 | 1.7e-02 |
+| torch against torch, two runs, same draw order | 480 | 2.9e-05 | 1.3e-03 | |
+| torch against torch, two runs, other draw order | 480 | 3.0e-04 | 2.7e-03 | 4.7e-03 |
 
-So the runtime moves a view about a third as far as rendering it again does.
+So the engine moves a view as far as drawing the models in another order does,
+and ten times further than a plain rerun.
+
+**The error is the engine's, not torch's.** Against the same tower in fp32, 1,640
+views, torch fp16 is off by 5.7e-06 and the engine by 3.2e-04. We did not find
+where it comes from. With the graph computing LayerNorm in fp16, the
+GELU in fp32, or the attention products in fp32 as NVIDIA's documentation
+suggests, the median stayed at 3.5e-04 to 3.9e-04 over 984 views. One of three
+builds with fp32 attention products gave 1.5e-04, but the two that were timed ran
+1.4x slower. LayerNorm in fp16 also ran 3% slower, on one build.
 
 | | torch | engine | half and half |
 |---|---|---|---|
-| nDCG@20, 12 judged queries, unjudged as 0 | 0.871 | 0.869 | 0.869 |
-| nDCG@20, 85 file-name queries over 3,071 models | 0.5003 | 0.4985 | 0.4995 |
-| top-10 overlap with torch, 174 queries | | 0.989 | 0.995 |
+| nDCG@20, 12 judged queries, unjudged as 0 | 0.872 | 0.871 | 0.869 |
+| the same, unjudged dropped | 0.884 | 0.886 | 0.884 |
+| nDCG@20, 85 file-name queries over 3,071 models | 0.4985 | 0.4969 | 0.4975 |
+| top-10 overlap with torch, 174 queries | | 0.984 | 0.994 |
 
-The file-name change is -0.0018, 95% CI [-0.0038, -0.0002]: small, and probably
-real. Unlike a re-render, the engine errs in one direction: its scores are
-0.00014 lower on average, against a spread of 0.027 within a query. In a half
-torch, half engine index the engine's models hold 0.28 points fewer of the text
-top-10 places. 6 of 1,002 models change top-1 category, all at margins under
-4.4e-04. The front view changes for 4.9%; a re-render changes it for 8%.
+The head is fitted without the kit it scores. The judged queries cover the 279
+pilot models still in the cache; 10 or 11 of the 240 places are unjudged in each
+of these columns. The file-name change is -0.0017, 95% CI [-0.0039, +0.0003]: no
+effect found, though the interval leans one way, and #38's first head, before
+its refit, gave -0.0018 [-0.0038, -0.0002].
 
-On `sample60`, all 60 poses and all 60 top-1 categories match torch.
+The drift has a direction. The engine's scores are 0.00034 lower on average,
+against a spread of 0.027 within a query, and in a half torch, half engine index
+its models hold 0.54 points fewer of the text top-10 places. `/similar` shows no
+bias. 17 of 1,002 models change top-1 category, none with a torch margin over
+2.5e-03. The front view changes for 5.7%; a fresh render on the 512 px tower
+changes it for 8% (`eval/view_head_quality.py`).
 
-## Two traps
+## Two things to know before changing it
 
 - **Give TensorRT its own CUDA stream.** Its documentation says the default
   stream, which is the one torch uses, makes it synchronise the device. On its
   own stream a launch returns in 0.6 to 1.1 ms while two forwards run for
   284 ms, which is what keeps two forwards in flight possible.
-- **State fp32 in the graph for LayerNorm.** torch's fp16 LayerNorm accumulates
-  in fp32 by itself; TensorRT computes in the type the graph gives.
+- **Do not check a new engine on noise images.** The tower sees all noise as
+  nearly the same picture: two different ones agree at up to 0.9988, so an
+  engine that mixed its rows up would pass. Smooth blobs agree at 0.9926 at most,
+  and the engine matches torch on them at 0.9992. `MIN_COSINE` sits between.
 
 ## Variable token counts
 
@@ -83,3 +129,7 @@ On `sample60`, all 60 poses and all 60 top-1 categories match torch.
 needed. It takes patch embeddings rather than pixels, one length per call, and
 a pooling head written without `nn.MultiheadAttention`, whose export freezes
 the token count. A scratch experiment; nothing of it is in the code.
+
+`eval/view_engine.py` compares the two runtimes on any cache's saved renders. It
+times the resize and the head as well, so its milliseconds are not the table's.
+On 800 renders of embed-cache512 it gave 248.8 ms against 173.6 (`balanced`).
