@@ -199,14 +199,14 @@ against a scratch cache, not the project's entry point.
 - **Filament's output depends on the scene's draw history**, not just its
   current state. Renders are reproducible for a fixed sequence and not
   otherwise — never compare pixels or embeddings across runs that drew
-  different things first. Three carriers, only the second one fixed:
-  the *number of frames* drawn (the dither draws from one generator per engine,
-  and is most of the floor: files in reverse order move a view by a median
-  7e-04 in 1 − cosine, `sample60` through so400m at 512 px); Open3D's *default far plane*, which remembers earlier
-  meshes and the last camera and drops cast shadows, and which `_shoot`
-  replaces with its own; and *something smaller* that still depends on which
-  meshes came before. Read any A/B against a reversed-order run of the baseline
-  (`eval/render_drift.py`), in the same file order for both arms.
+  different things first. Three things carry it. The *number of frames* drawn
+  sets the dither, which moves the typical view: files in reverse order move
+  one by a median 7e-04 in 1 − cosine (`sample60`, so400m at 512 px).
+  Open3D's *default far plane* remembers earlier meshes and the last camera and
+  drops cast shadows, so `_shoot` sets its own. The *shadow pass* itself still
+  depends on which meshes came before; turning post-processing off does not
+  stop that, turning shadows off does. Read any A/B against a reversed-order run
+  of the baseline (`eval/render_drift.py`), in the same file order for both arms.
 - **`read_binary_stl`: the file outvotes a lying header** (commit `bd6be81`,
   for Materialise Magics files). The remaining guards — ASCII detection,
   finite/magnitude bound, whole-record remainder — are deliberate; don't

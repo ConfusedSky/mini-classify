@@ -424,12 +424,13 @@ never pool `hard` into an accuracy.
 
   **Amended 2026-12-22**
   ([one upload and an exact fit](docs/learnings/2026-12-22-one-upload-and-an-exact-fit.md)):
-  two carriers are named. The dither depends on how many frames came before,
-  and it is most of the floor. Open3D's default far plane depended on earlier
-  meshes and dropped cast shadows; `Renderer._shoot` now sets its own. A third,
-  smaller one remains: with the frame count held and the far plane fixed,
-  different earlier meshes still move 0.53% of pixels (1.20% before). Not
-  identified.
+  the carriers are named. The dither depends on how many frames came before, and
+  moves the typical view. Open3D's default far plane depended on earlier meshes
+  and dropped cast shadows; `Renderer._shoot` now sets its own. The shadow pass
+  still depends on earlier meshes, by a mechanism not found. So
+  `set_post_processing(False)`, below and in the nondeterminism entry, is only
+  half a fix: with it off and the frame count held, no frame matches until
+  shadows are off too.
 
   ~~Cheapest honest fix is to warm the renderer the same way on both paths~~ —
   there are not two paths to equalise. A fix has to make the renderer's output

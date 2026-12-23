@@ -10,6 +10,9 @@ belongs to the Filament engine and nothing resets it:
   shifted  `small` again, with one extra frame drawn first
   again    `small` again: what repeating a sequence exactly gives
 
+Then `large` against `small` once more with one stage switched off in both: a
+stage that carries the meshes' history leaves identical frames when it is off.
+
   cd <checkout> && python <this file> [--data DIR]
 
 Runs the `src/` of the checkout it is started from, so main and a branch are
@@ -26,10 +29,15 @@ import numpy as np
 
 DATA = Path.home() / "Documents/tests/mini-classify/eval/out/idx5x/sample60"
 ARMS = ("small", "large", "shifted", "again")
+STAGES = {
+    "shadows": lambda view: view.set_shadowing(False, view.ShadowType.PCF),
+    "ambient occlusion": lambda view: view.set_ambient_occlusion(False),
+    "post-processing": lambda view: view.set_post_processing(False),
+}
 UP = (0.0, 1.0, 0.0)
 
 
-def draw(arm, data, out):
+def draw(arm, data, out, off):
     sys.path.insert(0, os.getcwd())
     from src import loader
     from src.messages import RenderConfig
@@ -44,6 +52,8 @@ def draw(arm, data, out):
     r = Renderer(RenderConfig(
         render_size=512, views=8, elevations=(20.0,), save_renders_dir=None,
         render_format="png", budget_bytes=1 << 29, collection_root=data))
+    if off:
+        STAGES[off](r._renderer.scene.view)
     if arm == "shifted":
         r._renderer.render_to_image()
     shots = []
@@ -57,18 +67,29 @@ def draw(arm, data, out):
     os._exit(0)                     # never tear the renderer down (CLAUDE.md)
 
 
+def pixels(a, b):
+    d = np.abs(a.astype(int) - b)
+    frames = d.shape[0] * d.shape[1]
+    same = (d.reshape(frames, -1).max(1) == 0).sum()
+    return (f"identical frames {same}/{frames}, max {d.max()}/255, "
+            f"differing {(d > 0).mean():.2%}, over 2/255 {(d > 2).mean():.3%}")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--data", type=Path, default=DATA)
-    p.add_argument("--draw", nargs=2, help=argparse.SUPPRESS)
+    p.add_argument("--draw", nargs=3, help=argparse.SUPPRESS)
     args = p.parse_args()
     if args.draw:
-        draw(args.draw[0], args.data, args.draw[1])
+        arm, out, off = args.draw
+        draw(arm, args.data, out, off)
     with tempfile.TemporaryDirectory() as tmp:
-        for arm in ARMS:
+        def shoot(arm, off=""):
             subprocess.run([sys.executable, __file__, "--data", str(args.data),
-                            "--draw", arm, f"{tmp}/{arm}.npy"], check=True)
-        shots = {arm: np.load(f"{tmp}/{arm}.npy") for arm in ARMS}
+                            "--draw", arm, f"{tmp}/shots.npy", off], check=True)
+            return np.load(f"{tmp}/shots.npy")
+        shots = {arm: shoot(arm) for arm in ARMS}
+        without = {off: pixels(shoot("large", off), shoot("small", off)) for off in STAGES}
     sys.path.insert(0, os.getcwd())
     from render_drift import drift
     from src.embedder import Embedder
@@ -78,12 +99,12 @@ def main():
     print(f"src from {os.getcwd()}: {shots['small'].shape[0]} models x "
           f"{shots['small'].shape[1]} frames, each arm against `small`")
     for arm in ARMS[1:]:
-        d = np.abs(shots[arm].astype(int) - shots["small"])
         cos = drift(vecs[arm], vecs["small"])
-        same = (d.reshape(d.shape[0] * d.shape[1], -1).max(1) == 0).sum()
-        print(f"  {arm:8s} identical frames {same}/{d.shape[0] * d.shape[1]}, max {d.max()}/255, "
-              f"differing {(d > 0).mean():.2%}, over 2/255 {(d > 2).mean():.3%}, "
+        print(f"  {arm:8s} {pixels(shots[arm], shots['small'])}, "
               f"1-cos median {np.median(cos):.1e} max {cos.max():.1e}")
+    print("`large` against `small` with a stage off in both")
+    for off, line in without.items():
+        print(f"  no {off:18s} {line}")
 
 
 if __name__ == "__main__":

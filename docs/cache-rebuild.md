@@ -281,8 +281,8 @@ own re-renders do, and pilot nDCG@20 does not move
 (`docs/learnings/2026-12-22-one-upload-and-an-exact-fit.md`), so `r` stays at 1
 and the cache stays valid. The pose tiles moved less than main moves them in
 another file order, so `POSE_CACHE_VERSION` stays as well. A cache that grows across that date mixes both
-framings, mostly visible on meshes over 200k vertices, a few of which the
-subsample cropped. A rebuild makes them one framing; nothing else has to be
+framings, mostly visible on meshes over 200k vertices, which the subsample
+could crop. A rebuild makes them one framing; nothing else has to be
 deleted for it.
 
 **Deviation from this section's text, recorded so it reads as chosen.** §6 says

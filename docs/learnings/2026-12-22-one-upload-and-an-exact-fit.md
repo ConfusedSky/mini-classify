@@ -60,9 +60,10 @@ directions back by the up-rotation saves turning the mesh. It takes a mean of
 18.8 ms on `sample60`, median 14.1. Float32 differs from float64 by at most 1.7e-07 of the
 distance.
 
-The sampled fit could crop. It missed the widest vertex by up to 5.4%, more
-than the 5% margin, and `Damaged Roofing Sprue` lost its left edge. The exact
-fit frames it whole.
+The sampled fit could crop. It fell short of the exact one by more than the 5%
+margin on 2 of the 2,408 pilot views: by 10.1% on `Damaged Roofing Sprue`,
+which lost its left edge, and by 5.4% on `Dwarf Slayer`. On `sample60` the most
+was 4.0%. The exact fit frames both whole.
 
 ### Do the vectors still belong in embed-cache512?
 
@@ -160,30 +161,42 @@ The distance matters. Over 100 pilot models against embed-cache512, 800 views:
 
 **It does not lower the floor.** Reversing the file order still moves this
 change by a median 6.8e-04 (p95 2.0e-03, max 6.4e-03), against main's 7.3e-04
-(2.1e-03, 5.9e-03). Most of that floor is dither. Filament's
-`PostProcessManager::colorGrading` seeds its temporal noise from one generator
-per engine, stepped once per frame, so a pixel depends on **how many frames**
-came before it.
-
-`eval/draw_history.py` pulls the two apart: 5 models of 20 frames each, one
+(2.1e-03, 5.9e-03). `eval/draw_history.py` shows why, by separating how many
+frames came before from which meshes they held: 5 models of 20 frames each, one
 process per arm.
 
-| against the reference arm | pixels differing | over 2/255 | max | frames identical |
+| against the reference arm | pixels differing | over 2/255 | drift, median | drift, max |
 |---|---|---|---|---|
-| other meshes drawn before, same frame count, main | 1.20% | 0.225% | 63 | 0 of 100 |
-| other meshes drawn before, same frame count, here | 0.53% | 0.107% | 50 | 0 of 100 |
-| one extra frame first, main | 43.97% | 0.234% | 63 | 0 of 100 |
-| one extra frame first, here | 43.72% | 0.110% | 50 | 0 of 100 |
-| the same sequence again, either | 0 | 0 | 0 | 100 of 100 |
+| one extra frame first, main | 43.97% | 0.234% | 1.2e-03 | 1.7e-02 |
+| one extra frame first, here | 43.72% | 0.110% | 1.1e-03 | 4.1e-03 |
+| other meshes first, same frame count, main | 1.20% | 0.225% | 1.9e-04 | 1.3e-02 |
+| other meshes first, same frame count, here | 0.53% | 0.107% | 1.7e-04 | 2.5e-03 |
+| the same sequence again, either | 0 | 0 | 0 | 1.2e-07 |
 
-One extra frame moves 44% of the pixels, nearly all by 1 or 2 levels: dither.
-Holding the frame count and changing the meshes still moves half a percent of
-them, a few by a lot. This change halves that and does not end it, so
-**something else in the scene also remembers earlier meshes**. What it is, is
-open (`OPEN_QUESTIONS.md`, #12).
+**The typical view moves with the frame count.** One extra frame shifts 44% of
+the pixels, nearly all by 1 or 2 levels. That is dither: Filament's
+`PostProcessManager::colorGrading` takes its temporal noise from one generator
+per engine, stepped once per frame. No far plane touches it.
+
+**The rest is cast shadows.** With the frame count held, no frame matches while
+shadows are on, whether ambient occlusion or post-processing is on or off. With
+shadows off, every frame matches. So the shadow pass remembers earlier meshes
+in a second way, one the far plane does not explain. How, I did not find.
+
+| other meshes first, same frame count, here | frames identical | pixels differing |
+|---|---|---|
+| as shipped | 0 of 100 | 0.53% |
+| ambient occlusion off | 0 of 100 | 0.53% |
+| post-processing off | 0 of 100 | 0.27% |
+| shadows off | **100 of 100** | 0 |
+
+That corrects an old note in `OPEN_QUESTIONS.md`: turning post-processing off
+stops the dither, but does not make a render independent of what came before
+it. That would take shadows off as well, which I did not test together, and both
+change the look of every render.
 
 What holds in practice is the old rule: the same sequence in a fresh process
-gives bit-identical vectors, on main and here, and any other sequence does not.
+gives the same pixels, on main and here, and any other sequence does not.
 
 ### Reproducing it
 

@@ -391,8 +391,9 @@ notes at the bottom are amended in place. Open work is tracked separately in
   about what main moves them on its own, pilot nDCG@20 0.8793 against 0.8785
   re-rendered and 0.8801 stored, labels 185/201 against 186 (one tie), so **no cache version bump**. Open3D's default
   far plane remembers earlier meshes and drops cast shadows; a fixed one stops
-  that but **does not lower the reverse-order floor**, which is mostly dither
-  stepped once per frame.
+  that but **does not lower the reverse-order floor**, which is dither
+  stepped once per frame. The shadow pass also remembers earlier meshes, so
+  turning post-processing off is not enough to make renders repeatable.
 
 ## Evergreen notes
 
