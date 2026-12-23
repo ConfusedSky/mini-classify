@@ -27,8 +27,9 @@ For a tower with a `pose.TileRecipe` (today only so400m-512 on 512 px tiles):
 Two things had to change in the vote. Min-max over two candidates is always 0
 and 1, a full-strength vote however small the gap, so SigLIP's difference is now
 divided by a constant: the median spread of its six scores,
-`TileRecipe.siglip_range`. And ties break by `pose.AXIS_PRIOR`, 0.2 × the log of
-each axis's share of `embed-cache512`'s poses with the labelled models left out.
+`TileRecipe.siglip_range`. And `pose.AXIS_PRIOR` favours the common axes: 0.2 ×
+the log of each axis's share of `embed-cache512`'s poses, with the labelled
+models left out. It puts the four unlikely ups 0.26 to 0.42 behind +Z and +Y.
 
 Any other tower or render size gets the old six-way sweep, and the CLI says so
 at startup. The range belongs to one tower reading one kind of pixel, and the
@@ -76,21 +77,38 @@ with `eval/compare_index_runs.py`:
 +6 −1 is p = 0.13 on a sign test, so read it as "no worse", not "better". The
 constants were also chosen on these rows. No labelled set was held out.
 
+**The +5 is the prior.** With `AXIS_PRIOR` at zero the pruned vote scores
+185/201 (+5 −5), the same as main, and gets 4 of 5 rare axes. At half strength
+it scores 189, and from there to double strength 189–190. The other constants
+hardly matter to the total, 189–190 throughout: `GEOMETRY_DECIDES` 0.5–0.9,
+`GEOMETRY_ARGUES` 0.3–0.7, the range × 0.6–1.6. (Tile embeddings of the 201
+labels, rescored offline.)
+
 **The second look is what keeps the rare axes.** Without it the vote gets 1 of 5
 right and 189 overall. With it, 3 of 5, the same as main, for 0.32 extra tiles
 per model on the labels. The one loss is `body-posed`, +Z to +X.
 
 **It is surer of itself, for better and worse.** Fewer models fall under the
 gate, and two more wrong picks sit above it, where an arbiter never sees them.
-Replaying gemini-3.5-flash's recorded sheet answers at the 0.45 gate gives 191
-with 17 calls, against 192 with 36 on main. At `--up-margin 0.6` it is 192 with
-26 calls. No call was made for this, and one or two models is noise.
+Replaying gemini-3.5-flash's recorded sheet answers over the poses the CLI
+stored, with no new call made:
+
+| `--up-margin` | main | this |
+|---|---|---|
+| 0.45 | 190, 37 calls | 191, 17 calls |
+| 0.6 | 191, 66 calls | 192, 26 calls |
+| 0.69 | 191, 87 calls | 194, 32 calls |
+
+One or two models is noise, so the arbiter ends up in the same place for about
+half the calls.
 
 ## What an existing cache sees
 
 Nothing. `POSE_CACHE_VERSION` is 5 and the loader still reads v4 as answered, so
 `embed-cache512`'s 3,380 poses and their embeddings stay
 ([cache-rebuild §9](../cache-rebuild.md)). New models get v5 poses beside them.
+Turning an arbiter on with `--up-margin` above 0.45 re-poses old entries, as it
+does on main: 403 of the 3,380 at 0.6.
 
 ## View embeddings and reproducibility
 
@@ -106,8 +124,9 @@ output depends on that. View drift (1 − cosine) over models whose pose agreed:
 | this vs main, 219 labels | 6.2e-04 | 1.5e-03 | 6.1e-03 |
 | **main vs `embed-cache512`, 219 labels** | 6.3e-04 | 1.5e-03 | 5.0e-03 |
 
-So it is above main's run-to-run floor, and the same size as the drift between
-main today and the cache in use, where the models were drawn in other company.
+So it is above main's run-to-run floor. In the median and p95 it matches the
+drift between main today and the cache in use, where the models were drawn in
+other company. The worst single view, on sample60, is twice as far.
 
 **Picks are a little less repeatable than main's.** Two runs of main gave the
 same margin to the last digit on every model of both samples. Two runs of this

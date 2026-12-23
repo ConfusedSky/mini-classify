@@ -379,6 +379,17 @@ def test_the_arbiter_is_always_shown_all_six_tiles_in_order(geo, first, force,
     assert pose.pose_is_sufficient(p.to_cache(), True, margin)
 
 
+def test_the_breaker_opening_between_the_looks_records_an_owed_answer():
+    poser, done, arb = pruned_poser(backend="gemini")
+    ask = look(poser, {}, GEO_CONFIDENT, force_escalate=True)
+    poser._tripped = True
+    assert look(poser, dict.fromkeys(ask.candidates, 0.0)) == \
+        Resolved(F, 7, pose_changed=False)
+    (_, _, p), = done.poses
+    assert p.up == (0.0, 0.0, 1.0) and p.arbitrated is False
+    assert not arb.calls and not poser._stash and poser.gate_fired_no_call == 1
+
+
 def test_up_margin_above_geometrys_lead_converges():
     """Off now, on later: the arbiterless run marks the geometry answer as owed,
     and the arbiter run settles it instead of re-posing it for ever."""

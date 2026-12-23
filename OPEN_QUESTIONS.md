@@ -262,13 +262,15 @@ never pool `hard` into an accuracy.
   main, and 6 wrong picks sit above it against 4. With the arbiter off nothing
   changes. Before switching `--pose-vlm` back on, `--up-margin` 0.6–0.7 is
   worth a try: replaying gemini's recorded answers gives 191 at 0.45, 192 at 0.6
-  and 193 at 0.69, for 17, 26 and 33 calls, against main's 192 for 36. That
-  replay chose the threshold on the rows it scores, and one or two models is
-  within noise.
+  and 194 at 0.69, for 17, 26 and 32 calls, against 190 for 37 calls on main at
+  0.45. That replay chose the threshold on the rows it scores, and one or two
+  models is within noise. Any gate above 0.45 also re-poses the old unarbitrated
+  entries that fall under it: 403 of `embed-cache512`'s 3,380 at 0.6.
 - **The six pose constants were chosen by eye on the labels that score them.**
   `GEOMETRY_DECIDES`, `GEOMETRY_ARGUES`, `LIKELY_UPS`, the prior's weight,
   `TileRecipe.siglip_range` and the second look's gate. The result holds across
-  a wide band of each, but no labelled set was held out. A blind draw labelled
+  a wide band of each, except that without the prior the gain over main is gone
+  (185/201). No labelled set was held out. A blind draw labelled
   by hand from the models whose pick moved would settle it.
 - **Does a better backbone help *category* classification?** (→ #23) The whole backbone
   comparison above is up-axis only, where the tiles are near-silhouettes with

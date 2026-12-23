@@ -36,7 +36,8 @@ SAMPLE_SEED = 0
 # runs --pose-vlm off, but whoever enables the arbiter cold should budget
 # ~1227 paid calls, not ~560.
 # Also when a pruned vote (`TileRecipe`) goes back for the ups it left out, so
-# moving it moves picks and not only calls. `--up-margin` moves calls alone.
+# moving it moves picks and not only calls. `--up-margin` can move one only with
+# an arbiter on, by sending a sure first vote for the sheet's other tiles.
 MARGIN_THRESHOLD = 0.45
 
 # How hard geometry's vote is attenuated when it found no print base. min-max
@@ -82,7 +83,8 @@ GEOMETRY_DECIDES = 0.7
 LIKELY_UPS = (0, 2)
 GEOMETRY_ARGUES = 0.5
 # 0.2 x log of each up's share of embed-cache512's resolved poses, labelled
-# models left out, relative to the commonest. Breaks near-ties only.
+# models left out, relative to the commonest. An unlikely up starts almost a
+# whole MARGIN_THRESHOLD behind, and the recipe's gain on the labels rests on it.
 AXIS_PRIOR = 0.2 * np.log(np.array([.35, .044, .338, .085, .094, .089]) / .35)
 
 # Bumped when a change makes cached poses differ from fresh ones: v2 = the
@@ -791,7 +793,9 @@ def combine_up(geo_scores, siglip_scores):
 
 
 def geometry_lead(geo_scores):
-    """How far geometry's own vote leads inside `combine_up`, before SigLIP."""
+    """How far geometry's best up leads its runner-up, as a share of the best
+    and attenuated like its vote. The lead it would have inside `combine_up`
+    when some up scores zero, and less than that when none does."""
     return geo_weight(geo_scores) * (1.0 - rank_up_scores(geo_scores)[1])
 
 

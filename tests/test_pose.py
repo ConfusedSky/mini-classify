@@ -680,11 +680,15 @@ def test_only_a_calibrated_tower_and_tile_size_has_a_recipe():
     assert pose.tile_recipe("google/siglip2-base-patch16-256", 512) is None
 
 
-def test_the_geometry_lead_is_the_margin_of_geometrys_own_vote():
+def test_the_geometry_lead_never_overstates_geometrys_own_vote():
+    """Deciding alone on a lead `combine_up` would not have given is the unsafe
+    direction."""
     for geo in ([0.5, 0.1, 0, 0, 0, 0], [0.01, 0.004, 0, 0.002, 0, 0], [0.0] * 6):
         geo = np.array(geo)
         assert pose.geometry_lead(geo) == pytest.approx(
             pose.combine_up(geo, np.zeros(6))[1])
+    geo = np.array([0.5, 0.3, 0.2, 0.2, 0.2, 0.2])         # no up scores zero
+    assert pose.geometry_lead(geo) < pose.combine_up(geo, np.zeros(6))[1]
 
 
 def test_combine_tiled_never_picks_an_up_it_has_no_tile_for():
