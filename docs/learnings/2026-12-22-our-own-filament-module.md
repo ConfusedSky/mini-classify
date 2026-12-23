@@ -48,9 +48,8 @@ End to end that is 1.11x and no more, because the 4060 is the slower side here.
 The child is busy 17% of the time. It starts to pay when the parent gets
 faster, which is what the pull requests beside this one do.
 
-Merged with the five open pull requests that speed the parent up
-(`integration/idx5x` at 24fa3f0, 384 px view tower), where the child had become
-the slower side, it shows. `lib120`, balanced, two alternating rounds:
+Merged into `integration/idx5x` at 24fa3f0 (pull requests #34 to #38, with the
+384 px view tower), where the child had become the slower side, it shows. `lib120`, balanced, two alternating rounds:
 
 | | load | geometry | pose tiles | views | child | busy | whole run, s/model |
 |---|---|---|---|---|---|---|---|
