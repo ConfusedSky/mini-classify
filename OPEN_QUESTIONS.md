@@ -315,7 +315,8 @@ never pool `hard` into an accuracy.
   sample remain open. LEARNINGS, "What a VLM sees in our renders, and the
   renderer pilot".
 - **Are a view recipe's front views worse, or only different?** With
-  `+p16-384-h1`, `pose.front_view_index` names another view for 30% of 1,002
+  `+p16-384-h1`, `pose.front_view_index` names another view for 30% (31% with
+  `+p16-384-k352-h1`) of 1,002
   embed-cache512 models, against 8% when the old tower sees a fresh render, and
   mostly where the old tower's own lead was small. There are no front labels,
   so neither tower has ever been scored. A blind page of the pairs that differ,

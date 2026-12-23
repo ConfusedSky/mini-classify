@@ -279,8 +279,9 @@ def test_a_recipe_keys_apart_from_the_checkpoint_it_stands_in_for():
 
 
 def test_same_space_lists_the_asked_for_model_first():
-    assert same_space(SPACE) == [SPACE, RECIPE]
-    assert same_space(RECIPE) == [RECIPE, SPACE]
+    recipes = [f"{SPACE}+{r}" for r in identity.VIEW_RECIPES[SPACE]]
+    assert same_space(SPACE) == [SPACE, *recipes]
+    assert recipes[0] == RECIPE and same_space(RECIPE) == [RECIPE, SPACE, *recipes[1:]]
     assert same_space("google/other") == ["google/other"]
 
 

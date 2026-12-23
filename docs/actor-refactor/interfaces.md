@@ -511,7 +511,9 @@ class Launched:
 `embed_views` then goes through a `ViewTower`: a cheaper vision tower that
 resizes on the GPU, and a linear head from `src/weights/` that maps its output
 into the named checkpoint's space. Text, probe banks and pose tiles stay on
-the checkpoint itself, so poses do not move. Vectors in one space are
+the checkpoint itself, so poses do not move. A recipe whose weights file holds
+an `order` also skips most blank patches (`p16-384-k352-h1`), and refuses views
+that are not on the backdrop it finds them by. Vectors in one space are
 interchangeable: `cachedir.cached_embeds` is the one lookup, asked by
 `cache_checker.route` and both `embed_store` loaders, and it accepts any
 `identity.same_space` name.
@@ -523,7 +525,8 @@ real, and dropping either silently serialises it: the input is copied from
 **pinned** memory (a pageable copy waits for the forward in progress), and the
 host copy of the result is queued **at launch** (asked for later, it would sit
 behind the next forward on the same stream). `--compile` wraps
-`get_image_features`, and a recipe's own tower, here and nowhere else.
+`get_image_features`, and a recipe's own tower (its encoder alone
+when it skips patches), here and nowhere else.
 
 Pixels reach the forward through `Preprocessor`. At the tower's native size
 the processor is a function of one byte, so its own output becomes a 256-entry
