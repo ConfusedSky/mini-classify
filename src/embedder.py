@@ -115,34 +115,107 @@ def _local_first(load):
         return load(False)
 
 
+# The backdrop as rendered: `renderer.make_offscreen` asks for white, and the
+# tone mapping and dither make it 235 +-1. Part of the render recipe
+# (`identity.RECIPE_VERSION`), and `check_backdrop` is what notices it moving.
+BACKDROP = 235
+# A patch is blank while no channel of any pixel strays further than this.
+BLANK_TOLERANCE = 4.5
+
+
+def check_backdrop(images):
+    """Raise unless `images` sit on the backdrop that blank patches are found
+    by. `renderer.tight_view_cams` leaves a margin round the mesh, so hardly
+    any of a frame's outermost pixels are anything else."""
+    for x in images:
+        edge = np.concatenate([x[0], x[-1], x[:, 0], x[:, -1]]).astype(int)
+        share = (np.abs(edge - BACKDROP).max(-1) <= 1).mean()
+        if share < 0.9:
+            raise ValueError(
+                f"the view's backdrop is not {BACKDROP} ({share:.0%} of its edge "
+                f"is, median {np.median(edge):.0f}): the render recipe changed, and "
+                f"a view recipe that drops blank patches needs a refit; or, if "
+                f"other files pass, this mesh runs out of the frame")
+
+
 class VisionTower:
     """One checkpoint's vision tower, resizing on its own device.
 
-    `eval/fit_view_head.py` fits heads on `pooled`'s output, so the resize and
-    the normalisation here are part of every fitted head: change either and
-    the head needs a refit under a new name."""
+    With an `order`, the encoder skips most blank patches: each image keeps
+    every patch that shows the mesh, then blank ones in `order`, at least
+    `blanks` of them and at least `floor` patches in all. The blanks are not
+    filler. The tower parks global state on blank patches at habitual
+    positions, and dropping them all wrecks the output;
+    `eval/fit_view_head.py drop` finds the positions.
 
-    def __init__(self, checkpoint, device, compile_forward=False):
+    That script also fits heads on `pooled`'s output, so everything here that
+    can change it is part of every fitted head: change any of it and the head
+    needs a refit under a new name."""
+
+    def __init__(self, checkpoint, device, compile_forward=False,
+                 order: torch.Tensor | None = None, blanks: int = 0,
+                 floor: int = 0):
         from transformers import SiglipVisionModel
 
         self.device, self.dtype = device, _dtype(device)
         model = _local_first(lambda local_only: SiglipVisionModel.from_pretrained(
             checkpoint, dtype=self.dtype, local_files_only=local_only))
         self.size = model.config.image_size
-        model = model.to(device).eval()
-        self.model = torch.compile(model) if compile_forward else model
+        self.blanks, self.floor = blanks, floor
+        # rank[p] is where patch p comes in `order`
+        self.rank = None if order is None else order.to(device).long().argsort()
+        self.model = model.to(device).eval()
+        if compile_forward and order is None:
+            self.model = torch.compile(self.model)
+        elif compile_forward:                   # every model has its own lengths
+            self.model.encoder = torch.compile(self.model.encoder, dynamic=True)
 
-    @torch.no_grad()
-    def pooled(self, images: Sequence[np.ndarray]) -> torch.Tensor:
-        """(n, dim) float32 pooled output, not normalised. `images` are uint8
-        HWC arrays of one shape."""
+    def _resized(self, images):
+        """(n, 3, size, size) float32 in 0..255, on the device."""
         x = torch.from_numpy(np.stack(images)).to(self.device)
         x = x.permute(0, 3, 1, 2).float()
         if x.shape[-2:] != (self.size, self.size):
             x = torch.nn.functional.interpolate(
                 x, (self.size, self.size), mode="bilinear", antialias=True)
-        pixels = (x / 127.5 - 1).to(self.dtype)
-        return self.model(pixel_values=pixels).pooler_output.float()
+        return x
+
+    def _pixels(self, x):
+        return (x / 127.5 - 1).to(self.dtype)
+
+    @torch.no_grad()
+    def pooled(self, images: Sequence[np.ndarray], batch: int = 0) -> torch.Tensor:
+        """(n, dim) float32 pooled output, not normalised. `images` are uint8
+        HWC arrays of one shape, `batch` of them to a forward (0: all)."""
+        batch = batch or len(images)
+        if self.rank is None:
+            return torch.cat([
+                self.model(pixel_values=self._pixels(self._resized(images[i:i + batch])))
+                .pooler_output.float() for i in range(0, len(images), batch)])
+
+        tokens, shows = self.tokens(images)
+        # One length for the whole list, set before `batch` splits it: `batch`
+        # is not in the cache key, so it must not change what an image keeps.
+        length = min(max(int(shows.sum(1).max()) + self.blanks, self.floor),
+                     tokens.shape[1])
+        first = shows * len(self.rank) - self.rank      # what shows, then `order`
+        keep = first.topk(length, dim=1).indices
+        out = []
+        for i in range(0, len(images), batch):
+            x = tokens[i:i + batch].take_along_dim(keep[i:i + batch, :, None], dim=1)
+            x = self.model.encoder(inputs_embeds=x).last_hidden_state
+            out.append(self.model.head(self.model.post_layernorm(x)).float())
+        return torch.cat(out)
+
+    @torch.no_grad()
+    def tokens(self, images):
+        """`(n, patches, dim)` with positions added, and `(n, patches)` bool:
+        which patches show anything but backdrop."""
+        check_backdrop(images)
+        x = self._resized(images)
+        stray = (x - BACKDROP).abs().amax(1, keepdim=True)
+        worst = torch.nn.functional.max_pool2d(stray, self.model.config.patch_size)
+        return (self.model.embeddings(self._pixels(x)),
+                (worst > BLANK_TOLERANCE).flatten(1))
 
 
 # `<recipe>.safetensors` per `identity.VIEW_RECIPES` entry, written by
@@ -171,6 +244,12 @@ class ViewTower(VisionTower):
         with safe_open(path, "pt", device=device) as f:
             meta = f.metadata()
             self.head = [f.get_tensor(k).float() for k in "msWb"]
+            # A head is fitted on what one tower keeps, so the two share a file.
+            # Any one of the three asks for all: a missing one raises here.
+            keep = {}
+            if "order" in f.keys() or meta.keys() & {"blanks", "floor"}:
+                keep = dict(order=f.get_tensor("order"),
+                            blanks=int(meta["blanks"]), floor=int(meta["floor"]))
         if meta["space"] != space:
             raise ValueError(f"--model {model_name}: recipe {recipe!r} maps "
                              f"into {meta['space']}, not {space}")
@@ -179,13 +258,10 @@ class ViewTower(VisionTower):
         if render_size not in (None, int(meta["render_size"])):
             raise ValueError(f"--model {model_name}: recipe {recipe!r} was fitted "
                              f"at --render-size {meta['render_size']}, not {render_size}")
-        super().__init__(meta["tower"], device, compile_forward)
+        super().__init__(meta["tower"], device, compile_forward, **keep)
 
     def __call__(self, images, batch=0) -> torch.Tensor:
-        batch = batch or len(images)
-        p = torch.cat([self.pooled(images[i:i + batch])
-                       for i in range(0, len(images), batch)])
-        return apply_head(p, *self.head).to(self.dtype)
+        return apply_head(self.pooled(images, batch), *self.head).to(self.dtype)
 
 
 def apply_head(p, m, s, W, b):

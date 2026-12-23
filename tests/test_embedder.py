@@ -653,3 +653,165 @@ def test_a_recipe_refuses_a_render_size_it_was_not_fitted_at(recipe):
     Embedder(["dragon"], f"{SPACE}+toy", device="cpu", render_size=512)
     with pytest.raises(ValueError, match="fitted at --render-size 512, not 384"):
         Embedder(["dragon"], f"{SPACE}+toy", device="cpu", render_size=384)
+
+
+# --- skipping blank patches --------------------------------------------------
+
+@pytest.fixture
+def sparse(monkeypatch):
+    """`make(blanks, floor, order)`: a VisionTower on a tiny random SigLIP, 8 x 8
+    patches of 4 px, so the forward under test is transformers' own."""
+    from transformers import SiglipVisionConfig, SiglipVisionModel
+    torch.manual_seed(0)
+    model = SiglipVisionModel(SiglipVisionConfig(
+        hidden_size=16, intermediate_size=32, num_hidden_layers=2,
+        num_attention_heads=2, image_size=32, patch_size=4))
+    monkeypatch.setattr(SiglipVisionModel, "from_pretrained",
+                        lambda *a, **k: model)
+
+    def make(blanks=None, floor=0, order=None):
+        if blanks is None:
+            return src.embedder.VisionTower("tiny", "cpu")
+        order = torch.arange(64) if order is None else order
+        return src.embedder.VisionTower("tiny", "cpu", order=order, blanks=blanks,
+                                        floor=floor)
+    return make
+
+
+def _on_backdrop(*boxes, size=32, level=235):
+    """Dithered backdrop with one textured (top, left, height, width) box each."""
+    rng = np.random.default_rng(0)
+    out = []
+    for top, left, h, w in boxes:
+        x = np.repeat(level + rng.integers(-1, 2, (size, size, 1)), 3, 2).astype(np.uint8)
+        x[top:top + h, left:left + w] = rng.integers(0, 200, (h, w, 3))
+        out.append(x)
+    return out
+
+
+VIEWS = ((4, 4, 24, 24), (8, 8, 4, 4), (8, 12, 8, 4), (4, 4, 20, 8), (12, 12, 1, 1))
+
+
+def _kept(tower, images, batch=0):
+    """The patches each image's encoder pass got, by image."""
+    where, kept = tower.tokens(images)[0], {}
+    real = tower.model.encoder.forward
+
+    def spy(inputs_embeds, **k):
+        for x in inputs_embeds:
+            hits = (x[:, None, None] == where).all(-1).nonzero()
+            i = int(hits[:, 1].mode().values)
+            kept[i] = set(hits[hits[:, 1] == i][:, 2].tolist())
+            assert len(kept[i]) == len(x)
+        return real(inputs_embeds=inputs_embeds, **k)
+    tower.model.encoder.forward = spy
+    try:
+        return tower.pooled(images, batch), [kept[i] for i in range(len(images))]
+    finally:
+        del tower.model.encoder.forward
+
+
+@pytest.mark.parametrize("floor, length", [(0, 36 + 5), (50, 50), (99, 64)])
+def test_the_encoder_gets_the_mesh_and_the_first_blanks_of_the_order(
+        sparse, floor, length):
+    order = torch.randperm(64, generator=torch.Generator().manual_seed(1))
+    _, kept = _kept(sparse(5, floor, order), _on_backdrop(*VIEWS))
+    for (top, left, h, w), got in zip(VIEWS, kept):
+        shows = {8 * r + c for r in range(top // 4, -(-(top + h) // 4))
+                 for c in range(left // 4, -(-(left + w) // 4))}
+        blanks = [p for p in order.tolist() if p not in shows]
+        assert got == shows | set(blanks[:length - len(shows)])
+        assert len(got) == length
+
+
+def test_nothing_to_drop_is_the_whole_tower(sparse):
+    images = _on_backdrop(*VIEWS)
+    whole = sparse().pooled(images)
+    assert torch.allclose(sparse(64).pooled(images), whole, atol=1e-5)
+    assert not torch.allclose(sparse(5).pooled(images), whole, atol=1e-3)
+
+
+@pytest.mark.parametrize("batch", [1, 2, 0])
+def test_embed_batch_does_not_change_what_a_view_keeps(sparse, batch):
+    """The batch size is not in the cache key."""
+    images = _on_backdrop(*VIEWS)
+    want, kept = _kept(sparse(5), images)
+    got, again = _kept(sparse(5), images, batch)
+    assert again == kept and torch.allclose(got, want, atol=1e-5)
+    assert sparse(5).pooled(images[:1]).shape == (1, 16)
+
+
+@pytest.mark.parametrize("level", [254, 240, 232, 1])
+def test_a_moved_backdrop_is_an_error(sparse, level):
+    """Not a run that quietly keeps every patch, or drops the mesh's."""
+    with pytest.raises(ValueError, match="backdrop is not 235"):
+        sparse(5).pooled(_on_backdrop(*VIEWS, level=level))
+
+
+@pytest.mark.parametrize("where, bad", [
+    (np.s_[:, :1], True), (np.s_[:, -1:], True), (np.s_[:1], True),
+    (np.s_[-1:], True), (np.s_[:1, :4], False), (np.s_[1:-1, 1:-1], False)])
+def test_every_side_of_every_view_is_checked(sparse, where, bad):
+    """The last view only, so a check of the first would miss it."""
+    images = _on_backdrop(*VIEWS)
+    images[-1][where] = 100
+    if bad:
+        with pytest.raises(ValueError, match="backdrop is not 235"):
+            sparse(5).pooled(images)
+    else:
+        sparse(5).pooled(images)
+
+
+def test_what_counts_as_blank(sparse):
+    """One channel off by 5 shows and by 4 does not, judged after the resize: a
+    lone pixel that averages away is one the tower never sees either."""
+    x = np.full((32, 32, 3), 235, np.uint8)
+    x[4:8, 4:8, 1] -= 5
+    x[8:12, 8:12, 2] += 4
+    big = np.full((64, 64, 3), 235, np.uint8)
+    big[8:16, 8:16, 1] -= 5
+    big[20, 20] -= 12
+    for image in (x, big):
+        assert sparse(5).tokens([image])[1][0].nonzero().flatten().tolist() == [9]
+
+
+def test_compile_covers_every_length_with_one_dynamic_encoder(sparse, monkeypatch):
+    """Static shapes would compile again for each model's own length."""
+    calls = []
+    monkeypatch.setattr(torch, "compile", lambda m, **k: calls.append((m, k)) or m)
+    tower = sparse()
+    encoder = tower.model.encoder
+    src.embedder.VisionTower("tiny", "cpu", compile_forward=True,
+                             order=torch.arange(64), blanks=5)
+    assert calls == [(encoder, {"dynamic": True})]
+
+
+def _save_recipe(monkeypatch, tmp_path, order=None, **meta):
+    from safetensors.torch import save_file
+    tensors = {"m": torch.zeros(16), "s": torch.ones(16), "b": torch.zeros(16),
+               "W": torch.zeros(16, 16).half()}
+    if order is not None:
+        tensors["order"] = order.to(torch.int16)
+    save_file(tensors, tmp_path / "bare.safetensors",
+              metadata={"tower": "tiny", "space": SPACE, "render_size": "512", **meta})
+    monkeypatch.setattr(src.embedder, "WEIGHTS", tmp_path)
+
+
+@pytest.mark.parametrize("floor", [0, 45])
+def test_a_recipe_carries_its_order_and_blanks(sparse, monkeypatch, tmp_path, floor):
+    order = torch.randperm(64, generator=torch.Generator().manual_seed(1))
+    _save_recipe(monkeypatch, tmp_path, order, blanks="5", floor=str(floor))
+    images = _on_backdrop(*VIEWS)
+    want = torch.nn.functional.normalize(sparse(5, floor, order).pooled(images), dim=-1)
+    assert torch.allclose(src.embedder.ViewTower(f"{SPACE}+bare", "cpu")(images), want, atol=1e-5)
+
+
+@pytest.mark.parametrize("order, meta", [
+    (None, {"blanks": "5", "floor": "45"}), (torch.arange(64), {"floor": "45"}),
+    (torch.arange(64), {"blanks": "5"})])
+def test_a_recipe_with_half_its_order_is_an_error(sparse, monkeypatch, tmp_path,
+                                                  order, meta):
+    from safetensors import SafetensorError
+    _save_recipe(monkeypatch, tmp_path, order, **meta)
+    with pytest.raises((KeyError, SafetensorError), match="order|blanks|floor"):
+        src.embedder.ViewTower(f"{SPACE}+bare", "cpu")

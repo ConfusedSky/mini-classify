@@ -22,6 +22,14 @@ towers on one set of pixels, so other pixels are a silent loss of accuracy.
        eval/fit_view_head.py fit --train eval/out/view-head/library \\
            --unseen eval/out/view-head/thingiverse --recipe p16-384-h2
 
+     To skip blank background patches as well (`embedder.VisionTower`), embed
+     the kept `--pixels` again without them first, for a few amounts left in,
+     then `fit` on the directory of the amount you choose:
+
+       eval/fit_view_head.py drop --pixels eval/out/view-head/pixels \\
+           --features eval/out/view-head/library --blanks 64 --floor 288 352 \\
+           --out eval/out/view-head/drop
+
   3. Add the recipe's name to `identity.VIEW_RECIPES` (keep the old ones), and
      run `eval/view_head_quality.py` once to score search with it.
 
@@ -47,6 +55,7 @@ from src.embedder import WEIGHTS, VisionTower, apply_head
 from src.identity import split_model
 
 TOWER = "google/siglip2-so400m-patch16-384"
+REGISTER_LAYER = 5      # of so400m-patch16-384; chosen by cosine to the full tower
 LAMBDAS = (0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0)
 # Cosine is flat over a wide range of strengths, and within it a stronger ridge
 # mixes better with the vectors it stands in for (`view_head_quality.mixing`).
@@ -130,6 +139,66 @@ def features(args):
     print(f"{n} models this sitting, {len(todo) - k - 1} left", flush=True)
 
 
+@torch.no_grad()
+def register_order(tower, shards):
+    """Patch positions, the ones the tower parks global state on first: by the
+    norm a blank patch's token reaches after `REGISTER_LAYER`, against its
+    image's median, averaged over the images where that position is blank."""
+    total = count = 0
+    for models in shards:
+        for images in models:
+            x, shows = tower.tokens(list(images))
+            for layer in tower.model.encoder.layers[:REGISTER_LAYER + 1]:
+                x = layer(x, None)
+            norm = x.float().norm(dim=-1)
+            total = total + (norm / norm.median(1, keepdim=True).values * ~shows).sum(0)
+            count = count + (~shows).sum(0)
+    return (total / count.clamp(min=1)).argsort(descending=True, stable=True)
+
+
+def drop(args):
+    """`features` again from its `--pixels`, without the blank patches: one
+    directory per `--blanks` and `--floor`, `<out>-<blanks>-<floor>`, with the
+    patch order beside the shards for `fit` to put in the recipe."""
+    from safetensors.torch import load_file, save_file
+
+    names = sorted(f.stem for f in Path(args.features).glob("*.npz"))
+    load = lambda name: np.load(Path(args.pixels) / f"{name}.npy")
+    tower = VisionTower(args.tower, "cuda")
+    if args.order:
+        order = load_file(args.order)["order"]
+    else:
+        skip = set(Path(args.skip).read_text().splitlines()) if args.skip else set()
+        rels = {n: np.load(Path(args.features) / f"{n}.npz")["rel"] for n in names}
+        # one or two models from every shard: shards are in walk order
+        order = register_order(tower, (
+            load(n)[[i for i, r in enumerate(rels[n]) if r not in skip][:2]]
+            for n in names)).cpu()
+    tower.rank = order.to(tower.device).long().argsort()
+    outs = {(b, f): Path(f"{args.out}-{b}-{f}")
+            for b in args.blanks for f in args.floor}
+    for (b, f), out in outs.items():
+        out.mkdir(parents=True, exist_ok=True)
+        save_file({"order": order.to(torch.int16)}, out / "order.safetensors",
+                  metadata={"blanks": str(b), "floor": str(f)})
+    seconds, n = dict.fromkeys(outs, 0.0), 0
+    with ThreadPoolExecutor(1) as ahead:
+        nxt = ahead.submit(load, names[0])
+        for k, name in enumerate(names):
+            pixels = nxt.result()
+            if k + 1 < len(names):
+                nxt = ahead.submit(load, names[k + 1])
+            z = dict(np.load(Path(args.features) / f"{name}.npz"))
+            for arm, out in outs.items():
+                (tower.blanks, tower.floor), start = arm, time.perf_counter()
+                p = [tower.pooled(list(images)).cpu() for images in pixels]
+                seconds[arm] += time.perf_counter() - start
+                np.savez(out / f"{name}.npz", **{**z, "pooled": torch.stack(p).numpy()})
+            n += len(pixels)
+    for (b, f), s in seconds.items():
+        print(f"{b} blanks, {f} patches at least: {s / n * 1e3:.1f} ms a model, upload included")
+
+
 def load_features(d):
     """{rel, pooled, target, cached, render_size} over a features directory, in
     path order."""
@@ -210,6 +279,7 @@ def report(name, v, t):
 
 
 def fit(args):
+    from safetensors import safe_open
     from safetensors.torch import save_file
 
     z = load_features(args.train)
@@ -235,9 +305,14 @@ def fit(args):
     path = WEIGHTS / f"{args.recipe}.safetensors"
     if path.exists() and not args.overwrite:
         sys.exit(f"{path} exists: a refit takes a new recipe name (docstring)")
-    save_file({"m": m, "s": s, "W": W.half().contiguous(), "b": b}, path, metadata={
-        "tower": args.tower, "space": args.space, "ridge": f"{lam:g}",
-        "models": str(len(z["rel"])), "render_size": str(size)})
+    tensors = {"m": m, "s": s, "W": W.half().contiguous(), "b": b}
+    metadata = {"tower": args.tower, "space": args.space, "ridge": f"{lam:g}",
+                "models": str(len(z["rel"])), "render_size": str(size)}
+    if (dropped := Path(args.train) / "order.safetensors").exists():
+        with safe_open(dropped, "pt") as f:     # `pooled` is what `drop` kept
+            tensors["order"] = f.get_tensor("order")
+            metadata |= f.metadata()
+    save_file(tensors, path, metadata=metadata)
     print(f"wrote {path}")
     if args.unseen:
         u = load_features(args.unseen)
@@ -268,6 +343,15 @@ def main():
                         "to fit another tower on the same pixels: a second render "
                         "is not bit-identical")
     p.add_argument("--minutes", type=float, default=600)
+    p = sub.add_parser("drop")
+    p.add_argument("--pixels", required=True)
+    p.add_argument("--features", required=True, help="the shards those pixels are of")
+    p.add_argument("--blanks", type=int, nargs="+", required=True)
+    p.add_argument("--floor", type=int, nargs="+", default=[0])
+    p.add_argument("--out", required=True)
+    p.add_argument("--order", help="an order.safetensors to use, not a new one")
+    p.add_argument("--skip", help="file of collection-relative paths to keep out "
+                                  "of the order, a sample it will be scored on")
     p = sub.add_parser("fit")
     p.add_argument("--train", required=True)
     p.add_argument("--unseen")
@@ -279,7 +363,10 @@ def main():
     if args.step == "features":
         features(args)
         rig.exit_without_teardown()
-    fit(args)
+    elif args.step == "drop":
+        drop(args)
+    else:
+        fit(args)
 
 
 if __name__ == "__main__":
