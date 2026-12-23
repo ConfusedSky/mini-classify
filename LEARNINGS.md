@@ -382,6 +382,14 @@ notes at the bottom are amended in place. Open work is tracked separately in
   cutoff; Jev's ambiguity answer needs 0.60–0.75, not 0.5. Confidence sd per
   model is 0.022, and 19 of 219 answers change over ten runs.
 
+- [Preprocessing by lookup table](docs/learnings/2026-12-22-preprocessing-by-lookup-table.md)
+  — scratch caches, arbiter off, local NVMe, `performance`. At native size the SigLIP
+  processor is a function of one byte, so `embedder.Preprocessor` looks it up
+  on the 4060: **1.07× end to end** on `sample60`, 1.06× on `lib120`, and every
+  vector byte-identical, `--compile` included. Two traps for the next A/B:
+  `--compile` does not reproduce itself across processes, and a faster parent
+  changes the child's draw order, so Filament's pixels move on their own.
+
 ## Evergreen notes
 
 - [Queries and filters](docs/learnings/queries-and-filters.md) — open-set

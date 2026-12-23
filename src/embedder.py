@@ -226,6 +226,71 @@ def embed_texts(model, processor, categories, device):
     return torch.stack(embeds)  # (n_categories, dim)
 
 
+class Preprocessor:
+    """A processor's image half, run on `device` where that changes nothing.
+
+    At the tower's native size there is nothing to resize, and what is left
+    maps each byte on its own, so the processor's own output is an exact
+    256-entry table. Images it covers cross as uint8 and are looked up on the
+    device; anything else goes through the processor as before.
+
+    `upload` and `look_up` are separate so that a forward which shrinks
+    native-size images on the device can take the bytes without the lookup."""
+
+    def __init__(self, processor, device: str):
+        self.processor, self.device = processor, device
+        self.shape, self.table = self._derive_table()
+
+    def _derive_table(self):
+        """`((h, w, 3), table)`, or `(None, None)` for a processor that is not
+        one function of one byte: per-channel means, a crop, extra outputs."""
+        # NaFlex processors have a `size`, and it is None.
+        size = getattr(getattr(self.processor, "image_processor", None),
+                       "size", None) or {}
+        h, w = size.get("height"), size.get("width")
+        if not (h and w):
+            return None, None
+        # Every byte value, shuffled so that a processor whose output depends
+        # on position, channel or neighbours contradicts itself below.
+        probe = np.random.default_rng(0).permutation(np.arange(h * w * 3) % 256)
+        probe = probe.astype(np.uint8).reshape(h, w, 3)
+        out = self.processor(images=[probe], return_tensors="pt")
+        pixels = out["pixel_values"]
+        index = torch.from_numpy(probe).permute(2, 0, 1)[None].long()
+        if set(out) != {"pixel_values"} or pixels.shape != index.shape:
+            return None, None
+        table = pixels.new_zeros(256)
+        table[index] = pixels
+        if not torch.equal(table[index], pixels):
+            return None, None
+        # Left in the processor's dtype: the model casts, as it always did, so
+        # a compiled forward sees the input it was traced with.
+        return probe.shape, table.to(self.device)
+
+    def upload(self, images) -> torch.Tensor | None:
+        """(n, h, w, 3) uint8 on device, or None if the table does not cover
+        every image."""
+        if self.table is None:
+            return None
+        arrays = [np.asarray(im) for im in images]
+        if any(a.shape != self.shape or a.dtype != np.uint8 for a in arrays):
+            return None
+        return torch.from_numpy(np.stack(arrays)).to(self.device)
+
+    def look_up(self, u8: torch.Tensor) -> torch.Tensor:
+        """The processor's `pixel_values` for `upload`'s bytes."""
+        # `permute` alone keeps the channels-last strides, and the same pixels
+        # in that layout come out of the forward slightly different.
+        return self.table[u8.int()].permute(0, 3, 1, 2).contiguous()
+
+    def __call__(self, images):
+        """The image forward's keyword arguments, on device."""
+        u8 = self.upload(images)
+        if u8 is None:
+            return self.processor(images=images, return_tensors="pt").to(self.device)
+        return {"pixel_values": self.look_up(u8)}
+
+
 class Embedder:
     """Owns SigLIP, the category text embeddings, and the prompt banks.
 
@@ -243,6 +308,7 @@ class Embedder:
         # The 4060 via CUDA; `load_siglip` picks the dtype off this.
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.model, self.processor = load_siglip(model_name, self.device)
+        self.preprocess = Preprocessor(self.processor, self.device)
         if compile_image_forward:
             # compile the bound method — wrapping the model only intercepts
             # forward() and get_image_features silently stays eager. Lazy: the
@@ -317,8 +383,7 @@ class Embedder:
         batch = batch or len(images)
         out = []
         for i in range(0, len(images), batch):
-            inputs = self.processor(images=images[i:i + batch],
-                                    return_tensors="pt").to(self.device)
+            inputs = self.preprocess(images[i:i + batch])
             out.append(as_tensor(self.model.get_image_features(**inputs)))
         feat = out[0] if len(out) == 1 else torch.cat(out)
         return torch.nn.functional.normalize(feat, dim=-1)
