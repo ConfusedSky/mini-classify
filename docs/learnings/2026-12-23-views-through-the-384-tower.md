@@ -28,14 +28,22 @@ Seconds per model after the first 8 files:
 |---|---|---|---|
 | `sample60`, 60 models, 2 rounds | 1.513, 1.478 | 1.240, 1.246 | 1.20x |
 | `lib120`, 110 models, 1 round | 1.579 | 1.381 | 1.14x |
+| `sample60`, `--compile`, 1 round | 1.392 | 1.199 | 1.16x |
+| `lib120`, `--compile`, 1 round | 1.508 | 1.294 | 1.17x |
 
-View preprocessing plus forward, per model: 478 to 215 ms on `sample60`, 487
+`--compile` is what embed-cache512 and embed-cache-test record, so the last two
+rows are what a run on them gets. The recipe compiles a second tower: its first
+compiled run took about 8 s longer to start than main's, which left `sample60`
+only 1.04x faster over the whole run, and the `lib120` run after it did not.
+Compiled and eager recipe vectors agree at cosine 0.9999 or better.
+
+View preprocessing plus forward, per model, eager: 478 to 215 ms on `sample60`, 487
 to 232 on `lib120`. The resize moved to the GPU with it. Pose embedding is
 untouched at 715 to 760 ms and is most of what is left on the parent, so the
 same saving is worth more once that shrinks.
 
 VRAM for the whole process peaks at 3,672 MiB with both towers loaded, against
-2,830 MiB, read from `nvidia-smi` twice a second.
+2,830 MiB, or 3,718 against 2,876 compiled, read from `nvidia-smi` twice a second.
 
 ## Fitting
 
@@ -93,12 +101,17 @@ new models):
 | Thingiverse, 150 of 2,977 | 0.870 [0.807, 0.936] | 1.000 [0.836, 1.192] |
 
 So on the library an old model's neighbours are fair, and a new model finds
-other new ones 11% too often. On Thingiverse the shift, which was set on the
-library, goes slightly too far (mean length 0.8249 for a target of 0.8291), and
-new models are 13% too rare. One head cannot be exact for both collections. The
-first head was off by 26% and 40% on the library, and 14% on Thingiverse the
-other way (the round 1 review's figures). Text search shows no such bias there:
-new models hold 1.05 [0.90, 1.21] of the control's top-10 places.
+other new ones about a tenth too often (four more draws of the 501 gave 1.07 to
+1.10). On Thingiverse the shift, which was set on the library, goes slightly too
+far (mean length 0.8249 for a target of 0.8291), and new models are 13% too
+rare. One head cannot be exact for both collections.
+
+So Thingiverse does not confirm the refit for `/similar`: the first head was 14%
+too common there, about as far off the other way. What the refit fixes is the
+library, where the first head was off by 26% and 40%, and text search on
+Thingiverse, where it held 0.82 of the control's top-10 places and the shipped
+one holds 1.05 [0.90, 1.21]. The figures in this paragraph and the four extra
+draws come from the PR's review rounds, not from a committed harness.
 
 `cluster_models.py` sees no split by age: k-means (k = 10) over the half-and-half
 index gives chi-squared 8.2 on the library and 9.8 on Thingiverse, where chance
@@ -147,7 +160,10 @@ swaps a tenth (at 0.10) to a sixth (at 0.15) of them at the edge.
 
 ## When to refit
 
-Whenever the view pixels change: `RECIPE_VERSION`, `EMBED_CACHE_VERSION`,
+The head was fitted at `--elevations 20` only. A second ring, such as
+`run_classify.sh`'s `20,-20`, runs but is not measured.
+
+Refit whenever the view pixels change: `RECIPE_VERSION`, `EMBED_CACHE_VERSION`,
 `--render-size` (a recipe refuses any size but its own), or the resize in
 `VisionTower.pooled`. The head learned the
 difference between two towers on one kind of picture. An earlier head fitted on

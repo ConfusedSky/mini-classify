@@ -9,7 +9,7 @@ model's kit. Everything else in the index stays `cached`, which is the state a
 cache is in after new models are added to it.
 
     eval/view_head_quality.py --cache-dir embed-cache512 \\
-        --features eval/out/view-head/library --ridge 0.1
+        --features eval/out/view-head/library --ridge 3
 
 Text embeddings are computed once, on the CPU, into the features directory's
 parent.
@@ -205,11 +205,12 @@ def crowding(index, rows, again, new, n_queries=1500):
     """A few new models among many old ones, the state a growing cache is in:
     how many of the old models' /similar places the new ones hold. Sharper than
     `mixing`, which only ranks the re-embedded models against each other."""
-    rows = rows[RNG.permutation(len(rows))[:max(len(rows) // 2, 150)]]
+    rng = np.random.default_rng(0)      # its own: the same draw whatever ran before
+    rows = rows[rng.permutation(len(rows))[:max(len(rows) // 2, 150)]]
     where = np.full(len(index), -1)
     where[rows] = np.arange(len(rows))
     old = np.flatnonzero(where < 0)
-    ask = RNG.choice(old, min(n_queries, len(old)), replace=False)
+    ask = rng.choice(old, min(n_queries, len(old)), replace=False)
     print(f"\n## {len(rows)} new models in an index of {len(index)}: /similar top-10 places")
     held = {}
     for name, v in (("cached", None), ("again (control)", again), ("new", new)):
@@ -220,7 +221,7 @@ def crowding(index, rows, again, new, n_queries=1500):
             top = np.concatenate([order_of(near(m, i))[:10] for i in qs])
             got = where[top]
             held[name, who] = np.bincount(got[got >= 0], minlength=len(rows))
-    pick = RNG.integers(0, len(rows), (4000, len(rows)))
+    pick = rng.integers(0, len(rows), (4000, len(rows)))
     for who in ("old", "new"):
         ref = held["again (control)", who]
         for name in ("cached", "again (control)", "new"):

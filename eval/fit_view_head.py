@@ -102,7 +102,8 @@ def features(args):
                 np.save(Path(args.pixels) / f"{name}.npy", np.stack(x))
             np.savez(out / f"{name}.npz", rel=np.array(r),
                      pooled=torch.stack(p).cpu().numpy(),
-                     target=torch.stack(t).float().cpu().numpy(), cached=np.stack(c))
+                     target=torch.stack(t).float().cpu().numpy(), cached=np.stack(c),
+                     render_size=np.full(len(r), run.render_size))
             rows.clear()
 
     with ThreadPoolExecutor(1) as ahead:
@@ -128,7 +129,8 @@ def features(args):
 
 
 def load_features(d):
-    """{rel, pooled, target, cached} over a features directory, in path order."""
+    """{rel, pooled, target, cached, render_size} over a features directory, in
+    path order."""
     shards = [np.load(f) for f in sorted(Path(d).glob("*.npz"))]
     z = {k: np.concatenate([s[k] for s in shards]) for k in shards[0].files}
     order = np.argsort(z["rel"])
@@ -209,6 +211,7 @@ def fit(args):
     from safetensors.torch import save_file
 
     z = load_features(args.train)
+    (size,) = set(z["render_size"].tolist())      # one recipe, one render size
     n_kits = len({kit(r) for r in z["rel"]})
     print(f"{len(z['rel'])} models, {n_kits} kits; {FOLDS} folds by kit, "
           f"against {args.space} on the same pixels")
@@ -232,7 +235,7 @@ def fit(args):
         sys.exit(f"{path} exists: a refit takes a new recipe name (docstring)")
     save_file({"m": m, "s": s, "W": W.half().contiguous(), "b": b}, path, metadata={
         "tower": args.tower, "space": args.space, "ridge": f"{lam:g}",
-        "models": str(len(z["rel"])), "render_size": str(args.render_size)})
+        "models": str(len(z["rel"])), "render_size": str(size)})
     print(f"wrote {path}")
     if args.unseen:
         u = load_features(args.unseen)
@@ -267,9 +270,6 @@ def main():
     p.add_argument("--train", required=True)
     p.add_argument("--unseen")
     p.add_argument("--recipe", required=True)
-    p.add_argument("--render-size", type=int, default=512,
-                   help="what the features were rendered at; the recipe refuses "
-                        "any other")
     p.add_argument("--space", default="google/siglip2-so400m-patch16-512")
     p.add_argument("--overwrite", action="store_true",
                    help="only before any cache holds this recipe's vectors")

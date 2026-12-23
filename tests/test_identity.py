@@ -293,6 +293,7 @@ def test_every_registered_recipe_has_weights_into_its_own_space():
             raw = (weights / f"{r}.safetensors").read_bytes()
             header = json.loads(raw[8:8 + int.from_bytes(raw[:8], "little")])
             assert header["__metadata__"]["space"] == space
+            assert int(header["__metadata__"]["render_size"]) > 0
 
 
 def test_view_heads_were_fitted_on_todays_pixels():
