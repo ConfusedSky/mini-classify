@@ -230,7 +230,6 @@ def spawn_render_child(tasks: Transport, results: Transport, cfg: RenderConfig,
     ctx = ctx or mp.get_context("spawn")
     child = ctx.Process(target=run_child, args=(tasks, results, cfg), daemon=True)
     child.start()
-    results.receive_only()      # a child killed mid-message must not hang recv
     return child
 
 
@@ -328,12 +327,14 @@ def run(cfg: DriverConfig) -> None:
         with stage("results-wait"):
             return results.recv(SHORT)
 
-    def land() -> None:
+    def land(wait: bool) -> bool:
         """Finish the oldest forward: the ensemble for tiles, the row and the
-        `.npy` for views."""
-        launched = drv.launched.popleft()
+        `.npy` for views. False if it is still running and `wait` is not set."""
+        launched = drv.launched[0]
         m = launched.message
         try:
+            if not wait and not launched.ready():   # inside the guard: asking
+                return False                        # can raise a CUDA error too
             with stage("gpu-wait"):
                 launched.wait()
             match m:
@@ -347,6 +348,8 @@ def run(cfg: DriverConfig) -> None:
         except Exception as e:                      # the same guard as the
             done.on(Failure(m.file, m.index, str(e)))   # match arms below
             poser.drop(m.index)
+        drv.launched.popleft()
+        return True
 
     def drain(block: bool) -> None:
         """Take in everything that has arrived. `block` allows one wait, for a
@@ -354,9 +357,7 @@ def run(cfg: DriverConfig) -> None:
         retirement leaves a slot open, and the child renders nothing for it
         until the walk admits a file."""
         while True:
-            if drv.launched and (drv.launched[0].ready() or
-                                 (block and len(drv.launched) >= AHEAD)):
-                land()
+            if drv.launched and land(wait=block and len(drv.launched) >= AHEAD):
                 block = False
                 continue
             if len(drv.launched) >= AHEAD:

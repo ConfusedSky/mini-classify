@@ -7,8 +7,10 @@ bounded at the admission window (I2/Q1). Admission is the only forward
 pressure — the parent never blocks on a send.
 """
 import multiprocessing as mp
-import queue as _queue
+import os
+import struct
 import time
+from multiprocessing.reduction import ForkingPickler
 from typing import Any, Protocol
 
 
@@ -19,8 +21,8 @@ class Transport(Protocol):
     def recv_nowait(self):              # a message, or None if empty
         ...
 
-    def recv(self, timeout=None):       # a message; None = nothing arrived
-        ...
+    def recv(self, timeout=None):       # a message; None = no whole one in
+        ...                             # time, and the next call carries on
 
     def close(self) -> None:            # drop: cancel_join_thread + close —
         ...                             # unflushed pickles are abandoned, so an
@@ -34,9 +36,6 @@ class Transport(Protocol):
                                         # buffers, so a last message before it
                                         # (ChildStages, F-7) needs this
 
-    def receive_only(self) -> None:     # the sender lives in another process
-        ...                             # now: let its death read as an end
-
 
 class MpQueueTransport:
     """`mp.Queue` behind the protocol. `maxsize=0` is unbounded.
@@ -49,31 +48,46 @@ class MpQueueTransport:
 
     def __init__(self, maxsize: int = 0, ctx=None):
         self._q = (ctx or mp.get_context("spawn")).Queue(maxsize)
+        self._size = None               # of the message being read, once known
+        self._part = bytearray()        # and what has arrived of it
 
     def send(self, msg: Any) -> None:
         self._q.put(msg)
 
     def recv_nowait(self):
-        try:
-            return self._q.get_nowait()
-        except (_queue.Empty, EOFError, OSError):
-            return None
+        return self.recv(timeout=0)
 
     def recv(self, timeout=None):
-        try:
-            return self._q.get(timeout=timeout)
-        except _queue.Empty:
-            return None
-        except (EOFError, OSError):         # see receive_only. End of file is
-            time.sleep(timeout or 0)        # immediate, and callers count on
-            return None                     # the timeout to pace their loop
+        """`Queue.get` with a timeout that covers the whole message. `get` only
+        times the first byte and then reads the rest untimed, so a sender that
+        dies or wedges partway through one, which the render child's 9 MB image
+        stacks make likely, would hold the parent for ever and out of reach of
+        its own liveness check. This reads the same frames `Connection` writes,
+        and keeps a partial one for the next call, so the stream stays in step.
 
-    def receive_only(self) -> None:
-        """Drop this process's copy of the pipe's write end, once the sender
-        has been spawned with its own. While a copy is open here, a sender
-        killed partway through a message leaves `recv` waiting for the rest of
-        it for ever; without one, that is end of file."""
-        self._q._writer.close()
+        One reader per process, and only one process reads: nothing here takes
+        the queue's read lock."""
+        pipe = self._q._reader
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while pipe.poll(None if deadline is None
+                        else max(0, deadline - time.monotonic())):
+            want = 4 if self._size is None else self._size
+            chunk = os.read(pipe.fileno(), want - len(self._part))
+            if not chunk:
+                raise EOFError("the pipe's write end is closed")
+            self._part += chunk
+            if len(self._part) < want:
+                continue
+            frame, self._part = self._part, bytearray()
+            if self._size is None:
+                self._size, = struct.unpack("!i", frame)
+                if self._size < 0:
+                    raise ValueError("a message over 2 GiB")
+                continue
+            self._size = None
+            self._q._sem.release()          # the slot a bounded send waits for
+            return ForkingPickler.loads(frame)
+        return None
 
     def close(self) -> None:
         self._q.cancel_join_thread()

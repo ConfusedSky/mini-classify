@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from src import driver
 from src.driver import Admission, DriverConfig, DriverState
@@ -233,6 +234,8 @@ class FakeLaunched:
         self.embedder, self.message = embedder, message
 
     def ready(self):
+        if self.message.index in self.embedder.fail_ready:
+            raise RuntimeError("CUDA error: device-side assert")
         return self.embedder.ready
 
     def wait(self):
@@ -251,6 +254,7 @@ class FakeEmbedder:
         self.fail_tiles = set(fail_tiles)
         self.fail_views = set(fail_views)
         self.fail_wait = set()
+        self.fail_ready = set()
         self.ready = True
 
     def embed_tiles(self, m):
@@ -730,12 +734,14 @@ def test_ahead_forwards_launch_before_the_oldest_lands(monkeypatch):
     assert rig.done.retired_ids == {0, 1, 2}
 
 
-def test_a_forward_that_fails_on_the_gpu_retires_its_own_file(monkeypatch):
-    """A CUDA error surfaces at the wait, long after the match arm that
-    launched it, so the wait needs the same Failure-and-drop guard."""
+@pytest.mark.parametrize("where", ["fail_ready", "fail_wait"])
+def test_a_forward_that_fails_on_the_gpu_retires_its_own_file(monkeypatch, where):
+    """A CUDA error surfaces when the parent asks after the forward or waits for
+    it, long after the match arm that launched it, so both need the same
+    Failure-and-drop guard."""
     rig = Rig(monkeypatch, files=2, routes=wants_views(2),
               script=[views(0), views(1)])
-    rig.embedder.fail_wait = {0}
+    setattr(rig.embedder, where, {0})
     rig.run()
     assert "device-side assert" in rig.done.rows[0].error
     assert rig.poser.dropped == [0]
@@ -772,17 +778,27 @@ def test_a_dead_child_still_lets_launched_tiles_record_their_pose(monkeypatch):
 def test_a_result_sent_just_before_the_child_died_is_read(monkeypatch):
     """The child sends and dies while the parent is between its last look at
     the pipe and its look at the exitcode."""
-    rig = Rig(monkeypatch, files=1, routes=wants_views(1))
-
-    def poll():
-        if rig.results.empties == 1 and rig.child.exitcode is None:
+    def on_empty():
+        if rig.child.exitcode is None:
             rig.results.script.append(views(0))
             rig.child.exitcode = -9
-        return []
 
-    rig.poser.poll = poll
+    rig = Rig(monkeypatch, files=1, routes=wants_views(1), on_empty=on_empty)
     rig.run()
     assert isinstance(rig.done.rows[0], Embedded)
+
+
+def test_a_pipe_nobody_looked_at_is_not_child_silence(monkeypatch):
+    """With AHEAD forwards running the walk goes on without reading the pipe,
+    so the last two files' views are waiting there, not missing."""
+    rig = Rig(monkeypatch, files=4, window=4, routes=wants_views(4),
+              script=[views(i) for i in range(4)])
+    slow_gpu(rig)
+    monkeypatch.setattr(driver, "now", lambda: (
+        2 * driver.STALL_S if rig.done.admission.admitted == 4 else 0.0))
+    rig.run()
+    assert ("child.kill",) not in rig.log
+    assert all(isinstance(r, Embedded) for r in rig.done.rows.values())
 
 
 def test_a_slow_forward_is_not_child_silence(monkeypatch):

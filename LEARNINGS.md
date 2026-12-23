@@ -389,7 +389,7 @@ notes at the bottom are amended in place. Open work is tracked separately in
   two SigLIP forwards in flight (1.13x of it). Files retire a window at a time,
   so a speed read over a fraction of a cohort is wrong by up to 5%. What a dead
   child and a Ctrl-C do with forwards running, the memory six pinned meshes
-  cost, and why a child killed mid-message used to hang the parent. `Done`
+  cost, and why a child that stops mid-message used to hang the parent. `Done`
   scores in fp32 on the CPU, `--instrument` gained
   `gpu-wait`, and `pose-embed` no longer includes the forward.
 

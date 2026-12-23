@@ -41,8 +41,8 @@ half of them, which reads 1.37x. `steady` flatters a deep window for a second
 reason: it runs to the last retirement and so is credited with files started
 earlier. Use a multiple of `WINDOW` retirements, or the whole run on a long sample.
 
-The second forward is worth 1.13x on top of the simpler change, which is why it
-stayed. It needed two details, and either one missing silently serialises it: the
+The second forward is worth 1.13x on top of the simpler change (the same code with
+`AHEAD = 1`), which is why it stayed. It needed two details, and either one missing silently serialises it: the
 input has to be copied from pinned memory, because a pageable copy waits for the
 forward in progress, and the host copy of the result has to be queued at launch,
 because one asked for later sits behind the next forward.
@@ -50,8 +50,12 @@ because one asked for later sits behind the next forward.
 The 4060 is now the limit on typical files. Its forwards cost about 1.0 s per
 model, so scheduling has little left to give; the next gains have to make the
 forwards cheaper. The heaviest meshes are the exception: on the twelve below the
-render child is the limit, and the run took as long as main's (66 s against 62 s,
-one run each).
+render child is the limit and there is no gain. The run took 66 s against main's
+62 s, one run each, so it may be a little slower.
+
+The 4060 is busy 87 to 92% of a run where it was 66 to 69%. No run here lasted
+three minutes and each started cool, so what the extra heat costs over a full
+collection is unknown.
 
 **The arbiter does not get worse.** With its calls replaced by sleeps drawn from
 recorded `gemini-3.5-flash` latencies (no network), `sample60` went from 2.45 to
@@ -72,11 +76,16 @@ same as main's:
 | `lib120` | 108/110 | 107/110 | 99/110 | 103/110 | 3.1e-04 / 3.2e-03 |
 | `sample60`, arbiter replayed | 60/60 | 58/60 | 56/60 | 54/60 | not computed |
 
+Pose margins move too, by a median of 0.012 and at most 0.17 on `sample60`, which
+puts 3 of its 60 models on the other side of the arbiter's gate, and 1 of 110 on
+`lib120`.
+
 How far main moves from itself when it draws the same files in another order has
 not been measured here, so these counts have no floor to be read against yet.
 
 Two runs of one arm write byte-identical `.npy` files, and so do the arms with one
-and two forwards in flight, so the draw order is the whole of the difference.
+and two forwards in flight. The second forward therefore moves nothing; the rest
+is put down to draw order.
 
 `Done` now scores in fp32 on the CPU, where it used fp16 on the GPU. That applies
 to cached files too: a warm re-run can write a `results.csv` that differs from an
@@ -95,15 +104,18 @@ second one still running:
 | Ctrl-C to the process group | no error rows, 4 finished files written, exit in 5.2 s (the bounded wait on a child that ignores SIGINT) |
 | Ctrl-C twice | immediate exit, no error rows, rows and pose cache on disk |
 
-**A child killed partway through a message used to hang the parent for ever.** It
-sends about 9 MB of images through a 64 KB pipe, so it is partway through one
-whenever the parent is not reading. The parent held its own copy of the pipe's
-write end, so the kernel never reported end of file.
-`MpQueueTransport.receive_only` closes that copy after the spawn.
+**A child that stops partway through a message used to hang the parent for ever**
+(#26). It sends about 9 MB of images through a 64 KB pipe, so it is partway
+through one whenever the parent is not reading. `mp.Queue.get` times only the
+first byte and reads the rest untimed, which put the parent out of reach of its
+own liveness check. `MpQueueTransport.recv` now reads the frames itself: the
+timeout covers the whole message, and a partial one is kept for the next call.
 
-A child that is *stopped* partway through a message, rather than killed, still
-hangs the parent: the pipe is open and the bytes never come, so `recv`'s timeout
-does not apply and the stall deadline is never reached.
+Keeping the child busy makes this more likely than it was. With the child sent
+SIGSTOP at the same launch, main retired its files as `stopped responding` in
+6.8 s (`STALL_S` cut to 6 s) while an earlier version of this change hung, one run
+each. `render_to_image` holds the GIL, so a driver wedge can stop the feeder
+thread between a message's header and its body in the same way.
 
 ## Memory
 

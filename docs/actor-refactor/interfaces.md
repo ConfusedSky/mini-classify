@@ -168,15 +168,13 @@ arrow above) and `done.on` (rows and retirement — not always both; the
 class Transport(Protocol):            # src/transport.py
     def send(self, msg) -> None       # blocks only if bounded and full
     def recv_nowait(self):            # a message, or None if empty
-    def recv(self, timeout=None):     # a message; None = nothing arrived
+    def recv(self, timeout=None):     # a message; None = no whole one in time.
+                                      # The timeout covers all of it, and a
+                                      # partial one is kept for the next call
     def close(self) -> None           # drop: cancel_join_thread + close —
                                       # unflushed pickles are abandoned, so an
                                       # aborting parent cannot be held open by
                                       # the queue's feeder thread (I6)
-    def receive_only(self) -> None    # drop this process's copy of the write
-                                      # end, once the sender is spawned: a child
-                                      # killed mid-message is then end of file
-                                      # rather than a recv that never returns
     def flush(self) -> None           # close and WAIT for the feeder: close()'s
                                       # opposite. The child's one caller is its
                                       # last act before os._exit, which drops
@@ -745,9 +743,8 @@ def drain(block):                   # driver state is written as drv.* (O1): an
                                     # the oldest forward: whatever it brings may
                                     # have retired a file, and then the walk has a
                                     # slot to fill
-        if drv.launched and (drv.launched[0].ready()
-                             or (block and len(drv.launched) >= AHEAD)):
-            land(); block = False; continue
+        if drv.launched and land(wait=block and len(drv.launched) >= AHEAD):
+            block = False; continue                        # False: still running
         if len(drv.launched) >= AHEAD:                     # no room to launch
             emptied = False; break                         # another: go admit
         dead = child.exitcode is not None                  # BEFORE the recv, so a
