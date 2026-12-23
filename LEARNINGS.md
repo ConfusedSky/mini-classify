@@ -396,7 +396,8 @@ notes at the bottom are amended in place. Open work is tracked separately in
   — no cache read; `sample60`, `lib120` and the 602-file local library, 8 views
   at 512 px. **The render child goes from 917 to 257 ms a model under load**
   (`lib120`, balanced, one run each, stacked on the one-upload change), the whole
-  run only 1.11x because the 4060 binds. Views differ from Open3D's by a median
+  run only 1.11x because the 4060 binds, and 1.27x once merged with the changes
+  that speed the parent up. Views differ from Open3D's by a median
   1.8e-06, against 6.8e-04 for the same renderer in another order; geometry
   scores are bit-identical on 602/602. Why order matters: Filament's dithering
   draws from one generator per engine, once a frame.
