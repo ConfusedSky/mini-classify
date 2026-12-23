@@ -676,6 +676,7 @@ def test_v4_entries_stay_answered(tmp_path, arbiter):
 def test_only_a_calibrated_tower_and_tile_size_has_a_recipe():
     so400m = "google/siglip2-so400m-patch16-512"
     assert pose.tile_recipe(so400m, 512)
+    assert pose.tile_recipe(so400m + "+p16-384-h1", 512) == pose.tile_recipe(so400m, 512)
     assert pose.tile_recipe(so400m, 1024) is None
     assert pose.tile_recipe("google/siglip2-base-patch16-256", 512) is None
 

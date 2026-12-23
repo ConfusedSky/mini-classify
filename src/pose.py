@@ -72,8 +72,9 @@ def tile_recipe(model, render_size):
     """The pruned recipe for this tower and tile size, or None to sweep all six
     ups. None is the answer for every uncalibrated pair: `siglip_range` belongs
     to one tower reading one kind of pixel, and the wrong one silently rescales
-    SigLIP's vote."""
-    return _TILE_RECIPES.get((model, render_size))
+    SigLIP's vote. What follows a "+" in the name says how views are embedded;
+    tiles are read by the checkpoint before it."""
+    return _TILE_RECIPES.get((model.partition("+")[0], render_size))
 
 
 # Under a recipe, geometry answers alone when it leads by this much.
