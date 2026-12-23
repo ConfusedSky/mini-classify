@@ -1,0 +1,118 @@
+# Only tile the ups that can win: 1.57–1.72× on a cold index, 190/201 on the labels
+
+*2026-12-22. `google/siglip2-so400m-patch16-512`, 512 px, 8 views at 20°,
+arbiter off, power profile `performance`, STLs on the internal NVMe, a fresh
+scratch cache per run. "Main" is 9f63610. Nothing here wrote to
+`embed-cache512`.*
+
+Posing one model used to cost 12 SigLIP tiles at 512 px: six candidate ups, two
+azimuths each. That was the largest stage on the parent
+([what posing costs](2026-10-22-what-posing-costs.md)), and most of it was spent
+on ups that never win. STLs are modelled Z-up or Y-up. Of `embed-cache512`'s
+resolved poses, 70% are +Z or +Y.
+
+## What it does now
+
+For a tower with a `pose.TileRecipe` (today only so400m-512 on 512 px tiles):
+
+1. **Geometry decides alone** when its own vote leads by 0.7
+   (`pose.geometry_lead`). No tile is rendered.
+2. **Otherwise a first look** at +Z, +Y and any up that gets at least half a
+   geometry vote. One azimuth each, resized to 384 px on the GPU, read by the
+   same tower.
+3. **A second look** at the ups left out, when the first vote's margin is under
+   0.45 or the arbiter is about to be asked. The vote is retaken over all six,
+   and the arbiter's sheet always carries all six at their usual numbers.
+
+Two things had to change in the vote. Min-max over two candidates is always 0
+and 1, a full-strength vote however small the gap, so SigLIP's difference is now
+divided by a constant: the median spread of its six scores,
+`TileRecipe.siglip_range`. And ties break by `pose.AXIS_PRIOR`, 0.2 × the log of
+each axis's share of `embed-cache512`'s poses with the labelled models left out.
+
+Any other tower or render size gets the old six-way sweep, and the CLI says so
+at startup. The range belongs to one tower reading one kind of pixel, and the
+wrong one would silently rescale the vote.
+
+## Speed
+
+Steady-state s/model from `bench_index.py`, whole checkouts, run order swapped
+between rounds.
+
+| sample | indexed | main | this | gain |
+|---|---|---|---|---|
+| sample60 | 60 | 1.380, 1.398, 1.400 | 0.812, 0.808 | 1.72× |
+| lib120 | 110 | 1.431, 1.456 | 0.946, 0.895 | 1.57× |
+| the 219 labelled files | 219 | 1.640 (one run) | 1.035 (one run) | 1.58× |
+
+ms/model on sample60, first round of each:
+
+| stage | main | this |
+|---|---|---|
+| `pose-embed` (parent) | 681 | 40 |
+| `pose-render` (child) | 264 | 63 |
+| `view-render` (child) | 398 | 349 |
+| `cache-save`, the view forward (parent) | 390 | 367 |
+| `results-wait` (parent) | 278 | 366 |
+
+lib120 gains less because more of it goes back for a second look: 46 of 110
+models, against 10 of 60 on sample60 and 21 of 219 on the labels. Library parts
+(an arm, a wing, a claw) have no upright, so the first vote is rarely sure.
+
+## Accuracy on the hand labels
+
+201 poolable labels (`labels/README.md`), caches written by the real CLI, read
+with `eval/compare_index_runs.py`:
+
+| | main | this |
+|---|---|---|
+| right | 185 | **190** (+6 −1) |
+| orig / holdout | 19/22, 18/20 | 20/22, 19/20 |
+| expand / expand2 | 115/121, 33/38 | 117/121, 34/38 |
+| neither +Z nor +Y | 3/5 | 3/5 |
+| under the 0.45 gate | 37 | 17 |
+| wrong above the gate | 4 | 6 |
+
++6 −1 is p = 0.13 on a sign test, so read it as "no worse", not "better". The
+constants were also chosen on these rows. No labelled set was held out.
+
+**The second look is what keeps the rare axes.** Without it the vote gets 1 of 5
+right and 189 overall. With it, 3 of 5, the same as main, for 0.32 extra tiles
+per model on the labels. The one loss is `body-posed`, +Z to +X.
+
+**It is surer of itself, for better and worse.** Fewer models fall under the
+gate, and two more wrong picks sit above it, where an arbiter never sees them.
+Replaying gemini-3.5-flash's recorded sheet answers at the 0.45 gate gives 191
+with 17 calls, against 192 with 36 on main. At `--up-margin 0.6` it is 192 with
+26 calls. No call was made for this, and one or two models is noise.
+
+## What an existing cache sees
+
+Nothing. `POSE_CACHE_VERSION` is 5 and the loader still reads v4 as answered, so
+`embed-cache512`'s 3,380 poses and their embeddings stay
+([cache-rebuild §9](../cache-rebuild.md)). New models get v5 poses beside them.
+
+## View embeddings and reproducibility
+
+Fewer tiles change what the renderer drew before each view, and Filament's
+output depends on that. View drift (1 − cosine) over models whose pose agreed:
+
+| pair | median | p95 | max |
+|---|---|---|---|
+| main vs main, sample60 | 4.2e-05 | 8.3e-04 | 1.1e-03 |
+| this vs main, sample60 | 7.8e-04 | 2.3e-03 | 1.1e-02 |
+| main vs main, lib120 | ~0 | 8.1e-04 | 1.1e-03 |
+| this vs main, lib120 | 7.1e-04 | 1.9e-03 | 4.9e-03 |
+| this vs main, 219 labels | 6.2e-04 | 1.5e-03 | 6.1e-03 |
+| **main vs `embed-cache512`, 219 labels** | 6.3e-04 | 1.5e-03 | 5.0e-03 |
+
+So it is above main's run-to-run floor, and the same size as the drift between
+main today and the cache in use, where the models were drawn in other company.
+
+**Picks are a little less repeatable than main's.** Two runs of main gave the
+same margin to the last digit on every model of both samples. Two runs of this
+gave different margins on 39 of 110 lib120 models and 2 of 60 on sample60, and
+two lib120 picks flipped, `lugia part 2` and `NallaBloodletter_Bust_Shield`,
+both with margins of 0.03 or less. When a second look reaches the child depends
+on timing, so the draw order varies between runs, and Filament's dither varies
+with it (`OPEN_QUESTIONS.md`, → #12).

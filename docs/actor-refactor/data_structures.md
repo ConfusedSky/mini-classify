@@ -76,6 +76,10 @@ class PoseRenderTask:              # pose unknown → render candidate tiles
                                    # --repose: the Poser must escalate this
                                    # file whatever its FRESH margin does
                                    # against the gate (2026-08-31, pass 3)
+    candidates: tuple[int, ...] | None = None
+                                   # None: a first look, the child picks the
+                                   # ups. Set by the Poser: a second look at
+                                   # these ups (2026-12-22)
 
 @dataclass(frozen=True)
 class EmbedRenderTask:             # pose resolved → render classification views
@@ -136,15 +140,19 @@ on abort (debug artifacts).
 class PoseTiles:                   # → Poser
     file: Path
     index: int
-    geo_scores: np.ndarray         # up_axis_scores from the child's mesh: the
+    geo_scores: np.ndarray | None  # None on a second look (2026-12-22), else
+                                   # up_axis_scores from the child's mesh: the
                                    # mesh never crosses the boundary, so its
                                    # geometry evidence must — the ensemble is
                                    # combine_up(geo, sig) and the Poser holds
                                    # no mesh (found writing interfaces.md; the
                                    # roundtrip spike's child already sent it)
-    tiles: list[list[np.ndarray]]  # [candidate][azimuth] — the grid, not a
+    tiles: dict[int, list[np.ndarray]]
+                                   # UP_CANDIDATES index → its azimuths, not a
                                    # flat list (D7): the ensemble reshapes by
-                                   # candidate, and n_az just changed 4 → 2
+                                   # candidate. Keyed since 2026-12-22, when a
+                                   # render stopped always covering all six;
+                                   # empty when geometry decided alone
     force_escalate: bool = False   # echoed back from the PoseRenderTask that
                                    # caused this render; the child decides
                                    # nothing with it
@@ -167,7 +175,7 @@ class Rendered:                    # → Done: the needs_embed=False ack. The
                                    # backlog (J1/J2/J4)
 ```
 
-The arbiter path needs the six first-column tiles as PIL Images for
+The arbiter path needs all six ups' first-azimuth tiles as PIL Images for
 `pose.make_contact_sheet`: **the Poser converts** with
 `Image.fromarray` at sheet-build time — arrays are what cross the boundary.
 
@@ -289,6 +297,8 @@ class RenderConfig:                # handed whole to the child at spawn — it
     render_format: str
     budget_bytes: int
     collection_root: Path
+    tile_recipe: TileRecipe | None = None   # None sweeps all six ups; the
+                                   # Poser is built with the same one
 
 @dataclass
 class CacheContext:                # route()'s read-only world: the pose store

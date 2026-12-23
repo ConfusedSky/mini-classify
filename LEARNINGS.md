@@ -382,6 +382,17 @@ notes at the bottom are amended in place. Open work is tracked separately in
   cutoff; Jev's ambiguity answer needs 0.60–0.75, not 0.5. Confidence sd per
   model is 0.022, and 19 of 219 answers change over ten runs.
 
+- [Only tile the ups that can win](docs/learnings/2026-12-22-only-tile-the-ups-that-can-win.md)
+  — whole-checkout runs into scratch caches, internal NVMe, `performance`
+  profile, arbiter off. **A cold index runs 1.72× faster on sample60 and 1.57×
+  on lib120**: geometry decides alone when it leads clearly, otherwise +Z, +Y
+  and what geometry argues for get one tile at 384 px, and the rest only when
+  that vote is unsure. 190/201 on the poolable labels against main's 185
+  (+6 −1, p = 0.13, constants chosen on the same rows), rare axes 3/5 on both.
+  Fewer models fall under the gate (17 against 37), but 6 wrong picks sit above
+  it against 4. Existing v4 poses stay answered. Margins no longer repeat
+  exactly between runs, and 2 of 110 near-tied picks flipped.
+
 ## Evergreen notes
 
 - [Queries and filters](docs/learnings/queries-and-filters.md) — open-set

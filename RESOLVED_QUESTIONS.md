@@ -10,8 +10,14 @@ this is the quick "what did we decide about X" index. A question graduates here
 ## Pose, ensemble and arbiter
 
 - **`UP_TILE_AZIMUTHS = 2`** — adopted; halving the azimuths flips zero ensemble
-  picks on all 49 labels, at one extra escalation.
+  picks on all 49 labels, at one extra escalation. Still what an uncalibrated
+  tower gets; a tower with a `pose.tile_recipe` uses one.
   [2026-08-13 roundtrip](docs/learnings/2026-08-13-roundtrip-tiles-and-the-full-label-set.md)
+- **Do all six up candidates need a SigLIP tile?** — no. Geometry decides alone
+  when it leads clearly; otherwise +Z, +Y and any up geometry argues for get one
+  tile, and the rest only when that vote is unsure. 190/201 against 185 on the
+  poolable labels, at 1.7× the indexing rate.
+  [2026-12-22 only tile the ups that can win](docs/learnings/2026-12-22-only-tile-the-ups-that-can-win.md)
 - **Gate the VLM on the ensemble's margin** — shipped as
   `pose.needs_arbiter_margin`, `MARGIN_THRESHOLD = 0.45`, exposed as
   `--up-margin`; ~20% escalation instead of ~55%.

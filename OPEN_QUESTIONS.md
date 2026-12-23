@@ -31,6 +31,10 @@ never pool `hard` into an accuracy.
   (`path + mtime + size`) cannot tell the difference. Either fix the tile size
   or adopt `patch16-512`, which is invariant across 384–2048; the fixed size is
   much the cheaper of the two.
+  **Half of this shipped**: `pose.tile_recipe` has the tower read 512 px tiles
+  at 384, so the forward is cheap and the arbiter's sheet keeps its 512 px
+  cells. The tiles are still *rendered* at `--render-size`, and the recipe holds
+  for one tower at one render size; any other falls back to the full sweep.
 - **Pose resolution is nondeterministic at gate-crossing scale, and the
   mechanism is Filament** (→ #12) (review U2, `eval/render_determinism.py`,
   `eval/compile_pose_flips.py` census). Two identical eager passes move a
@@ -212,7 +216,13 @@ never pool `hard` into an accuracy.
   project has solved.
 - **Would a much *smaller* tower do for the pose ensemble?** (→ #19) The backbone work
   above asks whether a bigger tower helps. Pose is the place to ask the
-  opposite, and it is still the most expensive thing in a cold run. Re-measured
+  opposite. **Worth little now**: only the ups that can win get a tile, one
+  azimuth, read at 384 px, and `pose-embed` fell from 681 to 40 ms/model on
+  sample60 ([only tile the ups that can win](docs/learnings/2026-12-22-only-tile-the-ups-that-can-win.md)).
+  A smaller tower could save only that remainder. It would matter again for a
+  tower with no `pose.tile_recipe`, which still pays for the full sweep. What
+  follows is the case as it stood before. ~~It is still the most expensive thing
+  in a cold run.~~ Re-measured
   2026-10-22 (STLLibrary sample of 40 from the `embed-cache512` walk, 8 views,
   `siglip2-so400m-patch16-512`, scratch cache): `pose-embed` is **676 ms/model,
   35% of wall** — the largest stage on the parent, and 1.5× the 8-view forward
@@ -243,8 +253,23 @@ never pool `hard` into an accuracy.
   now **measured** (`eval/tile_count.py`, LEARNINGS 2026-08-13): halving
   `UP_TILE_AZIMUTHS` to 2 flips zero ensemble picks on all 49 labels and costs
   one extra escalation (8 → 9 of 49), for half of `pose-embed` — see the
-  ready-to-do entry. n_az=1 breaks three models and doubles the calls. The
-  backbone half of this question stays open.
+  ready-to-do entry. n_az=1 breaks three models and doubles the calls — under
+  the min-max vote over all six ups. The pruned vote uses one azimuth and does
+  not. The backbone half of this question stays open.
+- **What should the margin gate be under the pruned vote?** `MARGIN_THRESHOLD`
+  was tuned on the six-way vote. The pruned vote is right more often but surer
+  of itself: on the 201 poolable labels 17 models fall under 0.45 against 37 on
+  main, and 6 wrong picks sit above it against 4. With the arbiter off nothing
+  changes. Before switching `--pose-vlm` back on, `--up-margin` 0.6–0.7 is
+  worth a try: replaying gemini's recorded answers gives 191 at 0.45, 192 at 0.6
+  and 193 at 0.69, for 17, 26 and 33 calls, against main's 192 for 36. That
+  replay chose the threshold on the rows it scores, and one or two models is
+  within noise.
+- **The six pose constants were chosen by eye on the labels that score them.**
+  `GEOMETRY_DECIDES`, `GEOMETRY_ARGUES`, `LIKELY_UPS`, the prior's weight,
+  `TileRecipe.siglip_range` and the second look's gate. The result holds across
+  a wide band of each, but no labelled set was held out. A blind draw labelled
+  by hand from the models whose pick moved would settle it.
 - **Does a better backbone help *category* classification?** (→ #23) The whole backbone
   comparison above is up-axis only, where the tiles are near-silhouettes with
   no detail to resolve. Categories are fine-grained text probes over detailed
@@ -367,7 +392,8 @@ never pool `hard` into an accuracy.
   interpreter~~ — refuted by the review (`docs/archive/reviews/2026-08-13.md` §3.1:
   four renderers coexisted; only teardown aborts), so decoupling needs only a
   second renderer kept alive for the process lifetime. `--render-size` is
-  still one knob serving three consumers with different optima.
+  still one knob serving three consumers with different optima. The ensemble no
+  longer needs a second renderer for its 384: `TileRecipe.px` resizes on the GPU.
 - **Does `MARGIN_THRESHOLD` want re-reading after the parser swap?** (→ #17) The numpy
   parser shifts ensemble margins by a mean of 0.024, which walks models across
   the 0.45 gate. `Concrete Chunk (2)` stops escalating at both render sizes and
