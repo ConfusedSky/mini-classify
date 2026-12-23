@@ -270,7 +270,8 @@ never pool `hard` into an accuracy.
   `GEOMETRY_DECIDES`, `GEOMETRY_ARGUES`, `LIKELY_UPS`, the prior's weight,
   `TileRecipe.siglip_range` and the second look's gate. The result holds across
   a wide band of each, except that without the prior the gain over main is gone
-  (185/201). No labelled set was held out. A blind draw labelled
+  (185/201). No labelled set was held out, and an agent's blind look at 78 moved
+  picks outside the labels went 20–20. A blind draw labelled
   by hand from the models whose pick moved would settle it.
 - **Does a better backbone help *category* classification?** (→ #23) The whole backbone
   comparison above is up-axis only, where the tiles are near-silhouettes with

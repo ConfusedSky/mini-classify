@@ -45,6 +45,7 @@ between rounds.
 | sample60 | 60 | 1.380, 1.398, 1.400 | 0.812, 0.808 | 1.72× |
 | lib120 | 110 | 1.431, 1.456 | 0.946, 0.895 | 1.57× |
 | the 219 labelled files | 219 | 1.640 (one run) | 1.035 (one run) | 1.58× |
+| the renderer pilot's files | 279 | 1.498 (one run) | 0.914 (one run) | 1.64× |
 
 ms/model on sample60, first round of each:
 
@@ -88,6 +89,26 @@ labels, rescored offline.)
 right and 189 overall. With it, 3 of 5, the same as main, for 0.32 extra tiles
 per model on the labels. The one loss is `body-posed`, +Z to +X.
 
+**Models outside the labels, judged blind, come out even.** 78 picks moved
+across sample60, lib120 and the 279 renderer-pilot models. Each was rendered
+under both picks with the order hidden, and one agent (Claude Opus 5.6) wrote
+down which row stood upright before opening the key. This is one model's visual
+judgment and not ground truth. None of it is in `labels/`.
+
+| | main upright | this upright | neither |
+|---|---|---|---|
+| whole models and scenery | 5 | 11 | 1 |
+| loose parts with a usual way up (a pick's head, a foot, a shield) | 15 | 9 | |
+| no way up to defend (a horn, a fist, a sword lying flat) | | | 37 |
+
+So 20 each: the gain on the labels does not repeat here. The split between the
+first two rows is within chance on both (p = 0.21 and 0.31). The five whole
+models lost are `Buffet_ForFDM`, `Sails_-_Top`, `32mm_Legion'sDrone`,
+`MechanicBay_HandrailLeftPart02` and `32mm_DamagedSecurityRobot`. Each has a
+margin under 0.45, so an arbiter would still be asked about it.
+`Wank_Shack_LOL` moves from +X to -Y and neither looks right. `Tombstone_8`,
+which the prototype moved to -Y, keeps main's pick.
+
 **It is surer of itself, for better and worse.** Fewer models fall under the
 gate, and two more wrong picks sit above it, where an arbiter never sees them.
 Replaying gemini-3.5-flash's recorded sheet answers over the poses the CLI
@@ -127,6 +148,17 @@ output depends on that. View drift (1 − cosine) over models whose pose agreed:
 So it is above main's run-to-run floor. In the median and p95 it matches the
 drift between main today and the cache in use, where the models were drawn in
 other company. The worst single view, on sample60, is twice as far.
+
+**Search quality: no effect found.** nDCG@20 on the renderer pilot's 12 queries,
+from judgments already cached, over the same 279 of its 301 models:
+
+| cache | nDCG@20 | with unjudged hits dropped |
+|---|---|---|
+| main, one run | 0.8667 | 0.8746 |
+| this, one run | 0.8711 | 0.8745 |
+| `embed-cache512`, all 301 models | 0.8801 | 0.8801 |
+
+51 of the 279 picks moved, mostly parts.
 
 **Picks are a little less repeatable than main's.** Two runs of main gave the
 same margin to the last digit on every model of both samples. Two runs of this
