@@ -402,7 +402,8 @@ notes at the bottom are amended in place. Open work is tracked separately in
   `balanced`, `--compile`) **1.27x on top of PRs #34 to #38 and #40, 1.04x on #38
   alone**, where the 4060 is not what the run waits for. Over 1,002
   embed-cache512 models its vectors move as far as another draw order moves them,
-  ten times a plain rerun, and in one direction; search shows no effect. The
+  in one direction; a plain rerun does not move torch's at all. File-name nDCG@20
+  falls 0.0017, 95% CI [-0.0039, +0.0003]. The
   first run spends 25 to 29 s building. A new engine must not be checked on noise
   images: the tower sees them all as one picture.
 

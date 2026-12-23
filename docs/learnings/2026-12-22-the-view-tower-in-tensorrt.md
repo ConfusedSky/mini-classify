@@ -22,7 +22,7 @@ Tower only, 8 views, runs interleaved, median ms:
 |---|---|---|---|---|
 | `performance`, 5 rounds | 216.8 | | 147.2 | **1.47x** over torch |
 | `balanced`, 4 rounds | 245.5 | 231.8 | 153.6 | **1.51x** over compiled, 1.60x over torch |
-| `balanced`, a second build, 4 rounds | 263.3 | 241.8 | 164.0 | 1.47x and 1.61x |
+| `balanced`, a second build, warmer card, 4 rounds | 263.3 | 241.8 | 164.0 | 1.47x and 1.61x |
 
 16 views: 1.42x over torch (`performance`).
 
@@ -75,11 +75,15 @@ against 3,690 in torch.
 |---|---|---|---|---|
 | engine against torch, same pixels | 8,016 | 3.0e-04 | 1.8e-03 | 1.5e-02 |
 | 512 px tower, the same model rendered again | 8,016 | 7.4e-04 | 3.8e-03 | 1.7e-02 |
-| torch against torch, two runs, same draw order | 480 | 2.9e-05 | 1.3e-03 | |
-| torch against torch, two runs, other draw order | 480 | 3.0e-04 | 2.7e-03 | 4.7e-03 |
+| torch against torch, two runs, another draw order (`sample60`) | 480 | 3.1e-04 | 2.6e-03 | 4.7e-03 |
+| torch against torch, the same pixels twice | 984 | 0 | 0 | 0 |
 
-So the engine moves a view as far as drawing the models in another order does,
-and ten times further than a plain rerun.
+So the engine moves a view as far as drawing the models in another order does.
+But a rerun that draws in the same order repeats torch's vectors bit for bit,
+and an engine vector never equals a torch one. The engine repeats itself bit for
+bit too, and so does a fresh build of it on the same GPU and TensorRT version.
+Whether two GPUs or versions agree is not known. For scale: the recipe's own
+vectors sit 1.4e-02 from the cached 512 px ones they share a cache with.
 
 **The error is the engine's, not torch's.** Against the same tower in fp32, 1,640
 views, torch fp16 is off by 5.7e-06 and the engine by 3.2e-04. We did not find
@@ -102,7 +106,7 @@ of these columns. The file-name change is -0.0017, 95% CI [-0.0039, +0.0003]: no
 effect found, though the interval leans one way, and #38's first head, before
 its refit, gave -0.0018 [-0.0038, -0.0002].
 
-The drift has a direction. The engine's scores are 0.00034 lower on average,
+The drift has a direction. The engine's scores are 0.00029 lower on average,
 against a spread of 0.027 within a query, and in a half torch, half engine index
 its models hold 0.54 points fewer of the text top-10 places. `/similar` shows no
 bias. 17 of 1,002 models change top-1 category, none with a torch margin over
@@ -111,14 +115,17 @@ changes it for 8% (`eval/view_head_quality.py`).
 
 ## Two things to know before changing it
 
-- **Give TensorRT its own CUDA stream.** Its documentation says the default
-  stream, which is the one torch uses, makes it synchronise the device. On its
-  own stream a launch returns in 0.6 to 1.1 ms while two forwards run for
-  284 ms, which is what keeps two forwards in flight possible.
+- **The engine shares torch's CUDA stream, and two forwards still overlap.**
+  TensorRT's documentation warns that the default stream makes it synchronise the
+  device. It does not here (11.5.0.63): two forwards of 16 views launch in 0.9 and
+  0.5 ms and finish after 540, the same as on a stream of its own. A stream of
+  its own needs two waits, and leaving out either one gives wrong vectors.
 - **Do not check a new engine on noise images.** The tower sees all noise as
   nearly the same picture: two different ones agree at up to 0.9988, so an
-  engine that mixed its rows up would pass. Smooth blobs agree at 0.9926 at most,
-  and the engine matches torch on them at 0.9992. `MIN_COSINE` sits between.
+  engine that mixed its rows up would pass. The eight smooth blobs used instead
+  agree at 0.9926 at most, and the engine matches torch on them at 0.9992.
+  `MIN_COSINE` sits between. Blobs have the same trouble in number: two of 40
+  agree at 0.9959, so the GPU test checks the ones in use.
 
 ## Variable token counts
 
