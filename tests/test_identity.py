@@ -1,11 +1,13 @@
 import argparse
 import hashlib
+import json
 import os
+from pathlib import Path
 
 from src import identity
 from src import pose
 from src.cachedir import cache_key
-from src.identity import cache_key_from_identity, render_key
+from src.identity import cache_key_from_identity, render_key, same_space
 
 
 def args(**kw):
@@ -257,3 +259,46 @@ def test_a_recipe_bump_moves_every_key(tmp_path, monkeypatch):
     raw = f"{ident}|{a.views}|{a.render_size}|auto|{a.model}|pv|e:20,-20|ev2|r2"
     assert cache_key_from_identity(ident, a, "auto") == \
         hashlib.sha1(raw.encode()).hexdigest()
+
+
+# --- view recipes: several names, one embedding space ------------------------
+
+SPACE = "google/siglip2-so400m-patch16-512"
+RECIPE = f"{SPACE}+p16-384-h1"
+
+
+def test_a_recipe_keys_apart_from_the_checkpoint_it_stands_in_for():
+    """Different numbers, so never one key, and the checkpoint's own key does
+    not move: every vector already cached under it stays where it is."""
+    ident, a = "Kit/model.stl|1700000000|5", args(model=SPACE)
+    plain = cache_key_from_identity(ident, a, "0,0,1")
+    assert plain == hashlib.sha1(
+        f"{ident}|8|384|0,0,1|{SPACE}|pv|e:20,-20|ev2".encode()).hexdigest()
+    assert cache_key_from_identity(ident, args(model=RECIPE), "0,0,1") != plain
+    assert cache_key_from_identity(ident, args(model=RECIPE), "0,0,1", SPACE) == plain
+
+
+def test_same_space_lists_the_asked_for_model_first():
+    assert same_space(SPACE) == [SPACE, RECIPE]
+    assert same_space(RECIPE) == [RECIPE, SPACE]
+    assert same_space("google/other") == ["google/other"]
+
+
+def test_every_registered_recipe_has_weights_into_its_own_space():
+    """A name in the registry is a promise that the vectors can be made. The
+    header is read by hand: this suite's identity half stays free of torch."""
+    weights = Path(identity.__file__).parent / "weights"
+    for space, recipes in identity.VIEW_RECIPES.items():
+        for r in recipes:
+            raw = (weights / f"{r}.safetensors").read_bytes()
+            header = json.loads(raw[8:8 + int.from_bytes(raw[:8], "little")])
+            assert header["__metadata__"]["space"] == space
+            assert int(header["__metadata__"]["render_size"]) > 0
+
+
+def test_view_heads_were_fitted_on_todays_pixels():
+    """A head learns the difference between two towers on one kind of picture,
+    so new pixels need a refit, and nothing else would say so: the shapes still
+    match. Refit (`eval/fit_view_head.py`), register the new name, then update
+    this pair."""
+    assert (identity.RECIPE_VERSION, identity.EMBED_CACHE_VERSION) == (1, 2)

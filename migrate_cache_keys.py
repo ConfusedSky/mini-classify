@@ -55,7 +55,7 @@ from src import pose
 from src.cachedir import (CACHE_VERSION, EMBEDS_SUBDIR, RENDERS_SUBDIR,
                           add_cache_args, apply_run_params, load_file_list,
                           load_run_params, stamp_cache_version, write_atomic)
-from src.identity import cache_key_from_identity, render_key
+from src.identity import cache_key_from_identity, render_key, same_space
 
 # "<render key>_view3" / "<render key>_pose", split off the right-hand end
 # because the stem itself may contain anything.
@@ -118,17 +118,22 @@ def plan_embeds(files, cache_dir, args, poses, old_root, new_root):
         # one token for both names: it comes from the pose's up, which a change
         # of root does not move
         token = pose.embed_cache_token(poses.get(new_ident), args.up_axis)
-        src = dst_dir / f"{cache_key_from_identity(old_ident, args, token)}.npy"
-        dst = dst_dir / f"{cache_key_from_identity(new_ident, args, token)}.npy"
-        claimed.update((src, dst))
-        if dst.exists():
-            # a part-applied run leaves the source behind; it is spoken for,
-            # not unclaimed, and mislabelling it reads as data nothing wants
-            already += 1
-        elif src.exists():
-            moves.append((src, dst))
-        else:
-            missing += 1
+        found = False
+        # one cache may hold several recipes' vectors, and every one is live
+        for model in same_space(args.model):
+            src, dst = (dst_dir / f"{cache_key_from_identity(i, args, token, model)}.npy"
+                        for i in (old_ident, new_ident))
+            claimed.update((src, dst))
+            if dst.exists():
+                # a part-applied run leaves the source behind; it is spoken for,
+                # not unclaimed, and mislabelling it reads as data nothing wants
+                already += 1
+            elif src.exists():
+                moves.append((src, dst))
+            else:
+                continue
+            found = True
+        missing += not found
     unclaimed = [p for p in sorted(dst_dir.glob("*.npy"))
                  if p not in claimed] if dst_dir.is_dir() else []
     return moves, already, missing, unclaimed

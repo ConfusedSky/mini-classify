@@ -496,6 +496,16 @@ class Launched:
     def wait(self) -> None
 ```
 
+`model_name` may carry a **view recipe** after a `+`
+(`google/siglip2-so400m-patch16-512+p16-384-h1`, `identity.VIEW_RECIPES`).
+`embed_views` then goes through a `ViewTower`: a cheaper vision tower that
+resizes on the GPU, and a linear head from `src/weights/` that maps its output
+into the named checkpoint's space. Text, probe banks and pose tiles stay on
+the checkpoint itself, so poses do not move. Vectors in one space are
+interchangeable: `cachedir.cached_embeds` is the one lookup, asked by
+`cache_checker.route` and both `embed_store` loaders, and it accepts any
+`identity.same_space` name.
+
 Both methods block for the preprocessing and return at the launch; the driver
 keeps `AHEAD` forwards in flight and lands them oldest first, so the parent
 preprocesses and scores while the 4060 works. Two details make the overlap
@@ -503,7 +513,7 @@ real, and dropping either silently serialises it: the input is copied from
 **pinned** memory (a pageable copy waits for the forward in progress), and the
 host copy of the result is queued **at launch** (asked for later, it would sit
 behind the next forward on the same stream). `--compile` wraps
-`get_image_features` here and nowhere else.
+`get_image_features`, and a recipe's own tower, here and nowhere else.
 
 Pixels reach the forward through `Preprocessor`. At the tower's native size
 the processor is a function of one byte, so its own output becomes a 256-entry

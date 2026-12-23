@@ -484,7 +484,8 @@ def main():
         # the four prompt banks all happen in here
         embedder = Embedder(categories, args.model,
                             compile_image_forward=args.compile,
-                            embed_batch=args.embed_batch)
+                            embed_batch=args.embed_batch,
+                            render_size=args.render_size)
     if args.compile:
         print("torch.compile on the image forward; embeddings keyed as a "
               "separate cache regime")

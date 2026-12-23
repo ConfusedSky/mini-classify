@@ -493,6 +493,24 @@ entries, so do not run one against a cache a newer one has written to.
 **At a rebuild:** delete 4 from `READABLE_POSE_VERSIONS`, or the constant with
 it, and `test_v4_entries_stay_answered`.
 
+## 10. Two ways to embed a view, in one cache
+
+A `--model` with a view recipe (`identity.VIEW_RECIPES`) writes vectors into
+the same space as the checkpoint it names, and `cachedir.cached_embeds` reads
+either name's `.npy` for either. That fallback exists so `embed-cache512` can
+take new models through the cheaper tower without re-embedding the ones it
+has. It costs up to one extra `stat` per model for each recipe listed, and it
+means switching `--model` back never re-embeds what a recipe wrote.
+
+**At a rebuild:** pick one name and write the whole collection with it. Then
+every recipe the rebuilt cache does not use can leave `VIEW_RECIPES`, with its
+file in `src/weights/`, once no other cache holds its vectors. If one name is
+left, `same_space` and the loop in `cached_embeds` go too. A rebuild that
+changes the pixels needs a refitted head first (`eval/fit_view_head.py`), and
+a refitted head is a new name.
+
+---
+
 ## Not on this list
 
 Things that look like rebuild debt and are not:
