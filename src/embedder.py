@@ -163,6 +163,8 @@ class VisionTower:
         self.blanks, self.floor = blanks, floor
         # rank[p] is where patch p comes in `order`
         self.rank = None if order is None else order.to(device).long().argsort()
+        self.aside = (torch.cuda.Stream(device)
+                      if order is not None and device.startswith("cuda") else None)
         self.model = model.to(device).eval()
         if compile_forward and order is None:
             self.model = torch.compile(self.model)
@@ -191,11 +193,17 @@ class VisionTower:
                 self.model(pixel_values=self._pixels(self._resized(images[i:i + batch])))
                 .pooler_output.float() for i in range(0, len(images), batch)])
 
-        tokens, shows = self.tokens(images)
+        # The count is read on the host. Queued behind the forward in progress,
+        # that read would wait for it and undo `driver.AHEAD`.
+        with torch.cuda.stream(self.aside):
+            tokens, shows = self.tokens(images)
+            shown = int(shows.sum(1).max())
+        if self.aside:
+            for t in (tokens, shows):   # or `aside` reuses the memory too early
+                t.record_stream(torch.cuda.current_stream(t.device))
         # One length for the whole list, set before `batch` splits it: `batch`
         # is not in the cache key, so it must not change what an image keeps.
-        length = min(max(int(shows.sum(1).max()) + self.blanks, self.floor),
-                     tokens.shape[1])
+        length = min(max(shown + self.blanks, self.floor), tokens.shape[1])
         first = shows * len(self.rank) - self.rank      # what shows, then `order`
         keep = first.topk(length, dim=1).indices
         out = []
