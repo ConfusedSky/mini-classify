@@ -122,7 +122,7 @@ def rel_path(f, root):
 # --- the keys themselves ------------------------------------------------------
 
 # Versions the *derivation* of an embedding from its file: bump when
-# load_mesh -> up_axis_scores -> rank_up_scores changes its answer for
+# loader.get -> up_axis_scores -> rank_up_scores changes its answer for
 # unchanged bytes, the way POSE_CACHE_VERSION already re-resolves poses. The
 # numpy-parser swap was the near-miss (it passed only because triangle counts
 # and bounding boxes came out exact). Appended to the key only when bumped, so

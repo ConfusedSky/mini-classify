@@ -277,10 +277,11 @@ def test_the_fit_equals_projecting_the_turned_mesh(up):
     """The fit never turns the mesh; it turns its directions back instead. So
     the oracle is the thing it avoids: rotate every vertex, then project. The
     cloud trails off to one side of each axis: R and its transpose differ by a
-    half turn, which a cloud with box corners fits equally well."""
+    half turn, which a cloud with box corners fits equally well. It sits far
+    from the origin, where float32 coordinates would lose the shape."""
     R = pose_mod.rotation_to_z_up(up)
     verts = (np.random.default_rng(1).exponential(size=(2000, 3)) * (1, 2, 5)
-             + (40.0, -7.0, 3.0))
+             + (4e5, -7e4, 3e4))
     center = (verts.min(0) + verts.max(0)) / 2
     angles = pose_mod.view_angles(8, [20.0, -20.0])
     turned = verts @ R.T
@@ -329,7 +330,9 @@ def test_views_fits_every_vertex_of_a_large_mesh(rig):
     """A fit over part of the mesh crops whatever the rest of it holds."""
     verts = np.random.default_rng(2).uniform(-1, 1, (300_000, 3))
     verts[:6] = 4 * np.vstack([np.eye(3), -np.eye(3)])
-    verts[-1] = (3.9, 3.9, 3.9)
+    # a vertex that no 200k draw of this seed holds, so a seeded sample misses it
+    sampled = np.random.default_rng(0).choice(len(verts), 200_000, replace=False)
+    verts[np.setdiff1d(np.arange(len(verts)), sampled)[-1]] = (3.9, 3.9, 3.9)
     big = LoadedMesh(file=Path("/nowhere/big.stl"), nbytes=100,
                      tris=verts.reshape(-1, 3, 3).astype(np.float32))
     r, _ = rig()
@@ -343,7 +346,7 @@ def test_views_fits_every_vertex_of_a_large_mesh(rig):
 
 def test_every_shot_sets_its_own_far_plane(rig):
     """Left to Open3D, the far plane carries every mesh drawn before (the
-    comment in `_shoot`). So the same mesh must get the same planes in company
+    docstring of `far_plane`). So the same mesh must get the same planes in company
     as alone, on both paths."""
     def fars(r, index):
         r.scene._renderer.fars = []
@@ -361,11 +364,14 @@ def test_every_shot_sets_its_own_far_plane(rig):
 
 
 @pytest.mark.parametrize("size", [(1, 1, 60), (60, 1, 1), (40, 40, 0.1), (1e-3,) * 3])
-def test_the_far_plane_clears_the_mesh(rig, size):
+@pytest.mark.parametrize("offset", [0.0, 5e3])
+def test_the_far_plane_clears_the_mesh(rig, size, offset):
     """The rig's worst cases are long, thin and lying along the view. The upper
     bound matters as much: a plane too far out drops cast shadows."""
     r, _ = rig()
-    r.pose_tiles(lm(size=size), 1)
+    mesh = lm(size=size)
+    mesh.tris[..., 0] += offset
+    r.pose_tiles(mesh, 1)
     r.views(None, 1, (0.0, 1.0, 0.0))
     reach = np.linalg.norm(size)                 # the whole diagonal, for slack
     for (_, center, eye, _), far in zip(r.scene._renderer.cams, r.scene._renderer.fars):
@@ -508,6 +514,9 @@ def test_a_shot_that_raises_leaves_no_turned_geometry_behind(rig, monkeypatch):
 def test_the_open3d_upload_carries_the_loaders_arrays():
     mesh = lm(size=(1.0, 2.0, 4.0))
     t = tensor_mesh(mesh)
+    # Filament takes the buffers as they are, so the dtype is part of the upload
+    assert t.vertex.positions.dtype == o3d.core.float32
+    assert t.vertex.normals.dtype == o3d.core.float32
     assert np.array_equal(t.vertex.positions.numpy(), mesh.tris.reshape(-1, 3))
     assert np.array_equal(t.vertex.normals.numpy(), mesh.normals.reshape(-1, 3))
     assert np.array_equal(t.triangle.indices.numpy().ravel(), np.arange(36))
@@ -556,11 +565,14 @@ def test_a_mesh_without_bounds_is_an_error_before_it_is_uploaded(rig, where, val
 
 # --- which scene -------------------------------------------------------------
 
-def test_without_the_module_open3d_draws_and_one_line_says_so(monkeypatch, capsys):
+@pytest.mark.parametrize("problem", [filament_scene.Unavailable, PermissionError,
+                                     AttributeError])
+def test_without_the_module_open3d_draws_and_one_line_says_so(
+        monkeypatch, capsys, problem):
     """The module is optional: no compiler, no build, or another Open3D must
     leave a renderer that works."""
     def unavailable(*args):
-        raise filament_scene.Unavailable("not built")
+        raise problem("not built")
     monkeypatch.delenv("MINI_RENDERER", raising=False)
     monkeypatch.setattr(filament_scene, "FilamentScene", unavailable)
     monkeypatch.setattr(renderer_mod, "make_offscreen", lambda size: FakeOffscreen([]))

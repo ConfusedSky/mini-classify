@@ -282,7 +282,8 @@ own re-renders do, and pilot nDCG@20 does not move
 and the cache stays valid. The pose tiles moved less than main moves them in
 another file order, so `POSE_CACHE_VERSION` stays as well. A cache that grows across that date mixes both
 framings, mostly visible on meshes over 200k vertices, which the subsample
-could crop. A rebuild makes them one framing; nothing else has to be
+could crop. It also mixes shadows: Open3D's far plane had dropped some, and the
+fixed one draws them (`gorillarm1.stl` moves the most, up to 3e-02). A rebuild makes them one framing; nothing else has to be
 deleted for it.
 
 **Deviation from this section's text, recorded so it reads as chosen.** §6 says
@@ -508,6 +509,16 @@ file in `src/weights/`, once no other cache holds its vectors. If one name is
 left, `same_space` and the loop in `cached_embeds` go too. A rebuild that
 changes the pixels needs a refitted head first (`eval/fit_view_head.py`), and
 a refitted head is a new name.
+
+## 11. The geometry scores draw Open3D's sample points
+
+`pose._sample_draws` and `pose._twice_areas` repeat Open3D's
+`sample_points_uniformly` to the last bit: its generator, its order of draws,
+its rounding. Nothing about a good up-axis score needs that. It is there so that
+poses resolved before 2026-12-22 and after it are the same poses, with no
+`POSE_CACHE_VERSION` bump. A rebuild that re-resolves every pose may take any
+seeded sample instead, or score the triangles' areas without sampling. The
+Open3D comparisons in `tests/test_pose.py` go with it.
 
 ---
 

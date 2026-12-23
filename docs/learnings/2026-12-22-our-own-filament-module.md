@@ -33,7 +33,7 @@ model (`eval/scene_parity.py cost`):
 |---|---|---|---|---|---|
 | main (2 runs) | 45–47 | 8 | 212–222 | 261–268 | 527–545 |
 | PR #34 (2 runs) | 31–34 | 8 | 193–197 | 80 | 313–319 |
-| this branch, Open3D drawing (2 runs) | 5 | 13 | 224–257 | 79–80 | 322–356 |
+| this branch, Open3D drawing (1 run) | 5 | 13 | 224 | 79 | 322 |
 | this branch, the module (2 rounds) | 5 | 13 | 83–84 | 58–60 | 160–162 |
 
 Under load, `lib120`, balanced, one run each, `bench_index.py` with the arbiter
@@ -54,7 +54,7 @@ Merged into `integration/idx5x` at 24fa3f0 (pull requests #34 to #38, with the
 | | load | geometry | pose tiles | views | child | busy | whole run, s/model |
 |---|---|---|---|---|---|---|---|
 | without | 60, 72 | 10, 10 | 147, 152 | 147, 151 | 364, 385 | 88%, 90% | 0.411, 0.429 |
-| with | 19, 23 | 17, 16 | 51, 53 | 91, 91 | 178, 184 | 54%, 55% | 0.328, 0.331 |
+| with (merged as 57d6878) | 19, 23 | 17, 16 | 51, 53 | 91, 91 | 178, 184 | 54%, 55% | 0.328, 0.331 |
 
 That is 1.27x, and the 4060 is the slower side again (70% to 91% used).
 
@@ -76,8 +76,16 @@ same checkout drawing through Open3D:
 | module against itself reversed | 6.9e-04 | 1.9e-03 | 6.4e-03 | 58/60 |
 
 So a cache may be built half by each. No cache key records which one drew, and
-neither version constant moves. On the labels the ensemble picks 185/201 from
-the module's tiles, against 183/201 for embed-cache512's. On the renderer pilot
+neither version constant moves. Two caches built through the CLI from
+`sample60`, one half by the module and then half by Open3D, the other the
+reverse, pick the same 60 of 60 poses, and their views are a median 1.8e-06
+apart (max 2.0e-05).
+
+On the labels the ensemble picks 185/201 from the module's tiles and 185/201
+from Open3D's, the same up on all 219, against 183/201 for embed-cache512's. One
+of those 2,628 tiles, of `Floor.stl`, is 5.8e-03 from Open3D's. Drawn again in a
+fresh process it differs by more than 2/255 in 8 pixels, along the edge of one
+shadow. On the renderer pilot
 (301 models at embed-cache512's poses, 28 queries, nothing newly judged)
 nDCG@20 is 0.8789, against 0.8793 for PR #34's views and 0.8801 for
 embed-cache512's own.
@@ -85,11 +93,17 @@ embed-cache512's own.
 **Why order matters at all.** Filament dithers after tone mapping, and takes the
 noise's offset from a random generator that belongs to the engine, one draw for
 each frame rendered. An image therefore depends on how many frames came before
-it, not on what they showed. This is the mechanism behind "Filament's output
-depends on the scene's draw history". Open3D gives no way to turn it off;
+it. Open3D gives no way to turn it off;
 `View::setDithering` in the module would. That changes every pixel, so it is a
 decision for the next rebuild (OPEN_QUESTIONS, the dithering entry), not for
 this change.
+
+The first frame of a process also leaves a mark, on the shadows (PR #34). The
+module carries it too: with other meshes drawn first and the frame count held,
+0.53% of its pixels move, as they do through Open3D (`eval/draw_history.py`). It
+has none of Open3D's state, so the mark is most likely Filament's or the
+driver's. The runs that isolate the first frame need Open3D's switches, so they
+were not repeated on the module.
 
 ## The scores are the same bits
 

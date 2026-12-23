@@ -284,7 +284,7 @@ def make_scene(size: int):
         try:
             return filament_scene.FilamentScene(size, CLAY_GREY, SUN_INTENSITY,
                                                 FILL_INTENSITY)
-        except filament_scene.Unavailable as e:
+        except Exception as e:      # optional, so no failure of it ends the run
             print(f"Drawing with Open3D, about twice as slow: {e}", flush=True)
     return Open3DScene(size)
 

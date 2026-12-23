@@ -57,7 +57,7 @@ z + max(|x|, |y|) / t, where t is the tangent of half the field of view. That
 is the largest of four linear functions of the vertex, so the fit is one matmul
 with four directions per view, in chunks that stay in cache. Turning the
 directions back by the up-rotation saves turning the mesh. It takes a mean of
-18.8 ms on `sample60`, median 14.1. Float32 differs from float64 by at most 1.7e-07 of the
+18.8 ms on `sample60` (performance profile), median 14.1. Float32 differs from float64 by at most 1.7e-07 of the
 distance.
 
 The sampled fit could crop. It fell short of the exact one by more than the 5%
@@ -97,10 +97,11 @@ Where the 21 are:
   framing. Two of them, on `32mm_Water3`, main moves as far. Putting the
   sampled fit back takes the worst `Dragon wing` view, against main, from
   9.8e-03 to 1.8e-03.
-- **4 are single views of smaller meshes.** Main moves `fat_cat_scaled` and
-  `FN2205AO10_TimePortal_11` about as far. `Damaged Beam (1)` follows the far
-  plane: 6.2e-03 against main as shipped, 3.6e-03 with Open3D's default, where
-  main moves 2.9e-03 on its own. `arm5` (5.1e-03) I did not look into.
+- **4 are single views of smaller meshes.** Only `Damaged Beam (1)` is
+  explained. It follows the far plane: 6.2e-03 against main as shipped, 3.6e-03
+  with Open3D's default, where main moves 2.9e-03 on its own. The other three
+  are just over the line, at 5.1e-03 to 5.9e-03, where main puts the
+  same views at 1.0e-03 to 2.1e-03.
 
 Retrieval does not see it. The pilot's 12 queries, scored against its cached
 judgments:
@@ -178,22 +179,33 @@ the pixels, nearly all by 1 or 2 levels. That is dither: Filament's
 `PostProcessManager::colorGrading` takes its temporal noise from one generator
 per engine, stepped once per frame. No far plane touches it.
 
-**The rest is cast shadows.** With the frame count held, no frame matches while
-shadows are on, whether ambient occlusion or post-processing is on or off. With
-shadows off, every frame matches. So the shadow pass remembers earlier meshes
-in a second way, one the far plane does not explain. How, I did not find.
+**The rest is the first frame of the process, not the meshes.** The two arms
+differ in every earlier mesh, but changing them alike shows what matters:
 
 | other meshes first, same frame count, here | frames identical | pixels differing |
 |---|---|---|
 | as shipped | 0 of 100 | 0.53% |
 | ambient occlusion off | 0 of 100 | 0.53% |
 | post-processing off | 0 of 100 | 0.27% |
-| shadows off | **100 of 100** | 0 |
+| shadows off | 100 of 100 | 0 |
+| one blank frame drawn first | **100 of 100** | 0 |
+
+So whatever is drawn first sets some state of the shadow pass, and nothing
+drawn later changes it. It has shown two values. Eleven runs that differ only in
+their first mesh split 10 to 1: `AlchemyTable_Empty.stl`, the smallest at an
+extent of 6.6, gives one, and the other ten, from 15.2 up to the largest, give
+the other, byte for byte. Drawing `AlchemyTable_Empty` second changes nothing. The
+extra frame in the table above is blank, so its larger pixel differences are
+this too. What the state is, I did not find.
+
+With the far plane fixed, then, a render in these runs depends on how many
+frames came before it and on the first of them, and not on any other mesh.
 
 That corrects an old note in `OPEN_QUESTIONS.md`: turning post-processing off
-stops the dither, but does not make a render independent of what came before
-it. That would take shadows off as well, which I did not test together, and both
-change the look of every render.
+stops the dither but leaves the first frame's mark. With shadows off as well,
+neither an extra frame nor another first mesh changes a pixel. A blank frame at
+construction would do for the shadows what turning them off does, without
+changing the look. That is not part of this change.
 
 What holds in practice is the old rule: the same sequence in a fresh process
 gives the same pixels, on main and here, and any other sequence does not.

@@ -73,7 +73,7 @@ def test_get_raises_on_missing_file(tmp_path):
 
 def test_get_raises_on_empty_mesh(tmp_path):
     """A parseable container with no triangles is malformed for this
-    pipeline: ValueError('no triangles'), today's load_mesh contract."""
+    pipeline: ValueError('no triangles'), `loader.get`'s contract."""
     empty = binary(tmp_path / "e.stl", 0)
     with pytest.raises(ValueError, match="no triangles"):
         loader.get(empty)

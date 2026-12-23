@@ -324,7 +324,10 @@ it with a plain function call:
 class LoadedMesh:
     file: Path
     tris: np.ndarray               # (n, 3, 3) float32, three corners a triangle
-    nbytes: int                    # feeds ResidentMesh accounting
+    nbytes: int                    # feeds ResidentMesh accounting: these arrays,
+                                   # not the upload, which is larger (twice as
+                                   # many bytes through our Filament module) and
+                                   # is gone once `views` has run
     normals: np.ndarray | None     # one a corner; None when every corner takes
                                    # its own triangle's, which a binary STL's do
 
