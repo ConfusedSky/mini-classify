@@ -382,6 +382,17 @@ notes at the bottom are amended in place. Open work is tracked separately in
   cutoff; Jev's ambiguity answer needs 0.60–0.75, not 0.5. Confidence sd per
   model is 0.022, and 19 of 219 answers change over ten runs.
 
+- [Views through the 384 px tower](docs/learnings/2026-12-23-views-through-the-384-tower.md)
+  — `--model google/siglip2-so400m-patch16-512+p16-384-h1` embeds views with
+  the cheaper checkpoint and maps them into the 512 space with a linear head.
+  Views 478 to 215 ms per model; **1.14x end to end on `lib120`, 1.20x on
+  `sample60`** (internal NVMe, `balanced`, arbiter off). Against embed-cache512
+  search is level within noise (pilot nDCG@20 0.872 against 0.881, a fresh
+  render 0.879), and old and new vectors share a cache without bias. **The best
+  held-out cosine gave a biased head**: a regression's vectors are too alike
+  and crowd `/similar`, until the offset is shifted to match the target's mean
+  length on held-out models. The front view changes for 30%.
+
 ## Evergreen notes
 
 - [Queries and filters](docs/learnings/queries-and-filters.md) — open-set

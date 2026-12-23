@@ -293,3 +293,11 @@ def test_every_registered_recipe_has_weights_into_its_own_space():
             raw = (weights / f"{r}.safetensors").read_bytes()
             header = json.loads(raw[8:8 + int.from_bytes(raw[:8], "little")])
             assert header["__metadata__"]["space"] == space
+
+
+def test_view_heads_were_fitted_on_todays_pixels():
+    """A head learns the difference between two towers on one kind of picture,
+    so new pixels need a refit, and nothing else would say so: the shapes still
+    match. Refit (`eval/fit_view_head.py`), register the new name, then update
+    this pair."""
+    assert (identity.RECIPE_VERSION, identity.EMBED_CACHE_VERSION) == (1, 2)

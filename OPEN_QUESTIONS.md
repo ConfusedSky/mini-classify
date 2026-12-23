@@ -280,6 +280,13 @@ never pool `hard` into an accuracy.
   other change to the embedding side; the recall/coverage half and a larger
   sample remain open. LEARNINGS, "What a VLM sees in our renders, and the
   renderer pilot".
+- **Are a view recipe's front views worse, or only different?** With
+  `+p16-384-h1`, `pose.front_view_index` names another view for 30% of 1,002
+  embed-cache512 models, against 8% when the old tower sees a fresh render, and
+  mostly where the old tower's own lead was small. There are no front labels,
+  so neither tower has ever been scored. A blind page of the pairs that differ,
+  60 or so models, would settle it, and would be the first measurement of
+  `front_view` at all. LEARNINGS, "Views through the 384 px tower".
 - **Category classification is render-size sensitive; pose is not.** (→ #24) First data
   on the asymmetry the entry above predicts. Same 8 models, cold, `--views 8
   --elevations 20,-20`, 2048px against 384px:
