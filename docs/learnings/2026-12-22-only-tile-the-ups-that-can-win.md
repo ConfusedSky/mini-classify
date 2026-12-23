@@ -90,7 +90,8 @@ right and 189 overall. With it, 3 of 5, the same as main, for 0.32 extra tiles
 per model on the labels. The one loss is `body-posed`, +Z to +X.
 
 **Models outside the labels, judged blind, come out even.** 78 picks moved
-across sample60, lib120 and the 279 renderer-pilot models. Each was rendered
+across sample60, lib120 and the 279 renderer-pilot models. One of them,
+`Bedienkonsole`, does have a label, and this branch has it right. Each was rendered
 under both picks with the order hidden, and one agent (Claude Opus 5.6) wrote
 down which row stood upright before opening the key. This is one model's visual
 judgment and not ground truth. None of it is in `labels/`.
