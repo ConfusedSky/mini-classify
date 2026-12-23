@@ -396,6 +396,16 @@ notes at the bottom are amended in place. Open work is tracked separately in
   `/similar`, until the offset is shifted to match the target's mean length on
   held-out models. The front view changes for 30%.
 
+- [Skipping blank patches](docs/learnings/2026-12-23-skipping-blank-patches.md)
+  — `+p16-384-k352-h1` runs the same 384 px tower on 352 of a view's 576 patches,
+  with a head refitted on that: every patch that shows the mesh, then blank ones
+  at the positions where the tower parks global state. View forward 210 to 128 ms
+  per model; **1.08x end to end over `+p16-384-h1` on `sample60`, 1.03x on
+  `lib120`** (internal NVMe, `balanced`, arbiter off). Against embed-cache512,
+  search and mixing are level with `+p16-384-h1` within noise (pilot nDCG@20
+  0.867 against 0.872). **A fixed number of blanks costs the thin models most;
+  a floor on the patches kept in all gives it back.**
+
 ## Evergreen notes
 
 - [Queries and filters](docs/learnings/queries-and-filters.md) — open-set

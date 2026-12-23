@@ -11,6 +11,9 @@ cache is in after new models are added to it.
     eval/view_head_quality.py --cache-dir embed-cache512 \\
         --features eval/out/view-head/library --ridge 3
 
+`--against DIR RIDGE` also scores a second recipe's features, and `new`
+against it, query by query.
+
 Text embeddings are computed once, on the CPU, into the features directory's
 parent.
 """
@@ -101,7 +104,7 @@ def pilot(arms, rels, bank):
         d = np.array(zero) - base[0]
         print(f"  {name:28} {np.mean(zero):.3f} / {np.mean(drop):.3f}   "
               f"unjudged {unjudged:3d} of {20 * len(queries)}   "
-              f"better/worse {(d > 1e-9).sum()}/{(d < -1e-9).sum()}   "
+              f"change {ci(d)}   better/worse {(d > 1e-9).sum()}/{(d < -1e-9).sum()}   "
               f"top-10 overlap {overlap(o, base[1]):.2f}")
 
 
@@ -140,7 +143,7 @@ def scores(cached, again, new, bank):
               f"({flip(a)}), new {(n >= f).sum()} ({flip(n)})")
 
 
-def probes(cached, again, new, bank):
+def probes(cached, others, bank):
     print("\n## Probe scores")
     k = len(part_probe.COMPLETE)
 
@@ -148,28 +151,30 @@ def probes(cached, again, new, bank):
         s = query.score(m, bank["parts"].T, "softmax")
         return s[:, k:].max(1) - s[:, :k].max(1)
 
-    front = [np.array([pose.front_view_index(v, bank["front"], bank["back"]) for v in m])
-             for m in (cached, again, new)]
-    c = part(cached)
-    for name, m, f in (("again (floor)", again, front[1]), ("new", new, front[2])):
-        d, turn = part(m) - c, np.abs(f - front[0])
+    def front(m):
+        return np.array([pose.front_view_index(v, bank["front"], bank["back"])
+                         for v in m])
+
+    c, ahead = part(cached), front(cached)
+    for name, m in others.items():
+        d, turn = part(m) - c, np.abs(front(m) - ahead)
         turn = np.minimum(turn, cached.shape[1] - turn) * 360 / cached.shape[1]
-        print(f"  {name:14} part margin: mean change {d.mean():+.5f} sd {d.std():.5f}, "
+        print(f"  {name:16} part margin: mean change {d.mean():+.5f} sd {d.std():.5f}, "
               f"{((part(m) > 0) != (c > 0)).sum()} of {len(c)} change side   "
               f"front view: same {np.mean(turn == 0):.3f}, within 45 deg "
               f"{np.mean(turn <= 45):.3f}, 135 or more {np.mean(turn >= 135):.3f}")
 
 
-def mixing(cached, again, new, bank, seeds=20):
+def mixing(cached, others, bank, seeds=20):
     """Half the models old and half new, many splits. Without bias the new half
-    holds the places the same models hold when every vector is old. `again`
-    in place of `new` is the control: a re-embed that changes nothing."""
+    holds the places the same models hold when every vector is old. `again` is
+    the control: a re-embed that changes nothing."""
     print(f"\n## Mixed half and half, {seeds} random splits of {len(cached)} models")
     unit = lambda m: (v := m.mean(1)) / np.linalg.norm(v, axis=1, keepdims=True)
     ref = order_of(query.score(cached, bank["T"].T, "softmax"))
     halves = [RNG.permutation(len(cached)) < len(cached) // 2 for _ in range(seeds)]
     base = KMeans(10, n_init=10, random_state=0).fit(unit(cached)).labels_
-    for name, other in (("again (control)", again), ("new", new)):
+    for name, other in others.items():
         text, like_old, like_new, ari, lean = [], [], [], [], []
         for k, half in enumerate(halves):
             m = np.where(half[:, None, None], other, cached)
@@ -201,7 +206,7 @@ def near(index, i):
     return s
 
 
-def crowding(index, rows, again, new, n_queries=1500):
+def crowding(index, rows, others, n_queries=1500):
     """A few new models among many old ones, the state a growing cache is in:
     how many of the old models' /similar places the new ones hold. Sharper than
     `mixing`, which only ranks the re-embedded models against each other."""
@@ -213,10 +218,9 @@ def crowding(index, rows, again, new, n_queries=1500):
     ask = rng.choice(old, min(n_queries, len(old)), replace=False)
     print(f"\n## {len(rows)} new models in an index of {len(index)}: /similar top-10 places")
     held = {}
-    for name, v in (("cached", None), ("again (control)", again), ("new", new)):
-        m = index.copy()
-        if v is not None:
-            m[rows] = v[rows]
+    for name, m in {"cached": index, **others}.items():
+        if m is not index:
+            m = np.where((where >= 0)[:, None, None], m, index)
         for who, qs in (("old", ask), ("new", rows)):
             top = np.concatenate([order_of(near(m, i))[:10] for i in qs])
             got = where[top]
@@ -224,7 +228,7 @@ def crowding(index, rows, again, new, n_queries=1500):
     pick = rng.integers(0, len(rows), (4000, len(rows)))
     for who in ("old", "new"):
         ref = held["again (control)", who]
-        for name in ("cached", "again (control)", "new"):
+        for name in ("cached", *others):
             h = held[name, who]
             lo, hi = np.percentile(h[pick].sum(1) / np.maximum(ref[pick].sum(1), 1), [2.5, 97.5])
             print(f"  asked from {who} models: {name:16} {h.sum():5d} places, "
@@ -239,6 +243,9 @@ def main():
                         help="cross-fit the head on --features at this strength")
     parser.add_argument("--recipe", help="or score a written head, for a collection "
                                          "it was not fitted on")
+    parser.add_argument("--against", nargs=2, metavar=("FEATURES", "RIDGE"),
+                        help="another recipe's features of the same models, "
+                             "cross-fitted at its own strength")
     args = parser.parse_args()
 
     z = fvh.load_features(args.features)
@@ -272,14 +279,25 @@ def main():
     arms = {"cached": index, "again (floor)": put(z["target"]), "new": put(new),
             "half new": put(np.where(half[:, None, None], new, z["cached"])),
             "other half new": put(np.where(half[:, None, None], z["cached"], new))}
+    others = {"again (control)": z["target"], "new": new}
+    if args.against:
+        a = fvh.load_features(args.against[0])
+        assert list(a["rel"]) == list(z["rel"]), "--against holds other models"
+        others["against"], _ = fvh.cross_fit(a, float(args.against[1]))
+        arms["against"] = put(others["against"])
     print(f"{len(rows)} of {len(rels)} models re-embedded, {args.cache_dir}")
     if {m["rel"] for m in sample["sample"]} & set(z["rel"]):
         pilot(arms, rels, bank)
     named(arms, rels, bank)
+    if args.against:
+        print("\n# `new`, measured from `against`")
+        pair = {"against": arms["against"], "new": arms["new"]}
+        pilot(pair, rels, bank)
+        named(pair, rels, bank)
     scores(z["cached"], z["target"], new, bank)
-    probes(z["cached"], z["target"], new, bank)
-    mixing(z["cached"], z["target"], new, bank)
-    crowding(index, rows, arms["again (floor)"], arms["new"])
+    probes(z["cached"], others, bank)
+    mixing(z["cached"], others, bank)
+    crowding(index, rows, {name: put(v) for name, v in others.items()})
 
 
 if __name__ == "__main__":
