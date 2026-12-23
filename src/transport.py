@@ -58,11 +58,11 @@ class MpQueueTransport:
         return self.recv(timeout=0)
 
     def recv(self, timeout=None):
-        """`Queue.get` with a timeout that still holds partway through a message:
-        no bytes by the deadline is None. `get` only times the first byte and then reads the rest untimed, so a sender that
-        dies or wedges partway through one, which the render child's 9 MB image
-        stacks make likely, would hold the parent for ever and out of reach of
-        its own liveness check. This reads the same frames `Connection` writes,
+        """`Queue.get` with a timeout that still holds partway through a message.
+        `get` only times the first byte and then reads the rest untimed, so a
+        sender that dies or wedges partway through one, which the render
+        child's 9 MB image stacks make likely, would hold the parent for ever
+        and out of reach of its own liveness check. This reads the same frames `Connection` writes,
         and keeps a partial one for the next call, so the stream stays in step.
 
         One reader per process, and only one process reads: nothing here takes

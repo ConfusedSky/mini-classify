@@ -109,7 +109,7 @@ second one still running:
 through one whenever the parent is not reading. `mp.Queue.get` times only the
 first byte and reads the rest untimed, which put the parent out of reach of its
 own liveness check. `MpQueueTransport.recv` now reads the frames itself: the
-timeout covers the whole message, and a partial one is kept for the next call.
+timeout still holds partway through a message, and a partial one is kept for the next call.
 
 Keeping the child busy makes this more likely than it was. With the child sent
 SIGSTOP at the same launch, main retired its files as `stopped responding` in
