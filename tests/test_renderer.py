@@ -255,10 +255,11 @@ def test_the_fit_equals_projecting_the_turned_mesh(up):
     """The fit never turns the mesh; it turns its directions back instead. So
     the oracle is the thing it avoids: rotate every vertex, then project. The
     cloud trails off to one side of each axis: R and its transpose differ by a
-    half turn, which a cloud with box corners fits equally well."""
+    half turn, which a cloud with box corners fits equally well. It sits far
+    from the origin, where float32 coordinates would lose the shape."""
     R = pose_mod.rotation_to_z_up(up)
     verts = (np.random.default_rng(1).exponential(size=(2000, 3)) * (1, 2, 5)
-             + (40.0, -7.0, 3.0))
+             + (4e5, -7e4, 3e4))
     center = (verts.min(0) + verts.max(0)) / 2
     angles = pose_mod.view_angles(8, [20.0, -20.0])
     turned = verts @ R.T
@@ -307,7 +308,9 @@ def test_views_fits_every_vertex_of_a_large_mesh(rig):
     """A fit over part of the mesh crops whatever the rest of it holds."""
     verts = np.random.default_rng(2).uniform(-1, 1, (300_000, 3))
     verts[:6] = 4 * np.vstack([np.eye(3), -np.eye(3)])
-    verts[-1] = (3.9, 3.9, 3.9)
+    # a vertex that no 200k draw of this seed holds, so a seeded sample misses it
+    sampled = np.random.default_rng(0).choice(len(verts), 200_000, replace=False)
+    verts[np.setdiff1d(np.arange(len(verts)), sampled)[-1]] = (3.9, 3.9, 3.9)
     mesh = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(verts),
                                      o3d.utility.Vector3iVector([[0, 1, 2]]))
     mesh.compute_vertex_normals()
@@ -341,11 +344,14 @@ def test_every_shot_sets_its_own_far_plane(rig):
 
 
 @pytest.mark.parametrize("size", [(1, 1, 60), (60, 1, 1), (40, 40, 0.1), (1e-3,) * 3])
-def test_the_far_plane_clears_the_mesh(rig, size):
+@pytest.mark.parametrize("offset", [0.0, 5e3])
+def test_the_far_plane_clears_the_mesh(rig, size, offset):
     """The rig's worst cases are long, thin and lying along the view. The upper
     bound matters as much: a plane too far out drops cast shadows."""
     r, _ = rig()
-    r.pose_tiles(lm(size=size), 1)
+    mesh = lm(size=size)
+    mesh.mesh.translate((offset, 0.0, 0.0))
+    r.pose_tiles(mesh, 1)
     r.views(None, 1, (0.0, 1.0, 0.0))
     reach = np.linalg.norm(size)                 # the whole diagonal, for slack
     for (_, center, eye, _), far in zip(r._renderer.cams, r._renderer.fars):
@@ -488,6 +494,9 @@ def test_a_shot_that_raises_leaves_no_turned_geometry_behind(rig, monkeypatch):
 def test_tensor_mesh_carries_the_loaders_arrays():
     mesh = lm(size=(1.0, 2.0, 4.0)).mesh
     t = tensor_mesh(mesh)
+    # Filament takes the buffers as they are, so the dtype is part of the upload
+    assert t.vertex.positions.dtype == o3d.core.float32
+    assert t.vertex.normals.dtype == o3d.core.float32
     assert np.array_equal(t.vertex.positions.numpy(),
                           np.asarray(mesh.vertices, dtype=np.float32))
     assert np.array_equal(t.vertex.normals.numpy(),

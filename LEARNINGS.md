@@ -67,9 +67,8 @@ notes at the bottom are amended in place. Open work is tracked separately in
   — the refactor's "rotate into the camera, never the mesh" rule measured and
   reversed (I11): the ambient fill is a world-fixed environment map, so a
   rotated rig lights the model differently — 75/255 on half the pixels under
-  the production config. `views` rotates a copy instead; the caches stay valid,
-  residency keeps the parse and pays the ~275 ms upload, and the roundtrip
-  spike's 1.11× was always measured on this design.
+  the production config. `views` turned a copy instead, at a ~275 ms upload that
+  2026-12-22 removed; the caches stay valid, and the roundtrip spike's 1.11× was always measured on this design.
 
 - [2026-08-18 — old against new: the refactor's parity run](docs/learnings/2026-08-18-old-against-new-parity.md)
   — the branch measured against `main` on real runs: every cache key, pose,
@@ -391,8 +390,8 @@ notes at the bottom are amended in place. Open work is tracked separately in
   about what main moves them on its own, pilot nDCG@20 0.8793 against 0.8785
   re-rendered and 0.8801 stored, labels 185/201 against 186 (one tie), so **no cache version bump**. Open3D's default
   far plane remembers earlier meshes and drops cast shadows; a fixed one stops
-  that but **does not lower the reverse-order floor**, which is dither
-  stepped once per frame. The shadow pass also remembers earlier meshes, so
+  that but **does not lower the reverse-order floor**, mostly dither stepped once
+  per frame. The first frame of a process also leaves a mark on the shadows, so
   turning post-processing off is not enough to make renders repeatable.
 
 ## Evergreen notes

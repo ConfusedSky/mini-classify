@@ -1,5 +1,5 @@
 """What in the draw history does a render depend on: which meshes were drawn
-before it, or only how many frames?
+before it, how many frames, or the first frame alone?
 
 Five target models, each after one filler, every model drawing the pipeline's
 12 tiles and 8 views. Each arm is its own process, because the state in question
@@ -10,8 +10,9 @@ belongs to the Filament engine and nothing resets it:
   shifted  `small` again, with one extra frame drawn first
   again    `small` again: what repeating a sequence exactly gives
 
-Then `large` against `small` once more with one stage switched off in both: a
-stage that carries the meshes' history leaves identical frames when it is off.
+Then `large` against `small` once more with one thing changed in both: a stage
+switched off, or a blank frame drawn before any mesh. Identical frames mean the
+change removed whatever carried the meshes' history.
 
   cd <checkout> && python <this file> [--data DIR]
 
@@ -29,15 +30,17 @@ import numpy as np
 
 DATA = Path.home() / "Documents/tests/mini-classify/eval/out/idx5x/sample60"
 ARMS = ("small", "large", "shifted", "again")
-STAGES = {
-    "shadows": lambda view: view.set_shadowing(False, view.ShadowType.PCF),
-    "ambient occlusion": lambda view: view.set_ambient_occlusion(False),
-    "post-processing": lambda view: view.set_post_processing(False),
+CHANGES = {
+    "shadows off": lambda r: r.scene.view.set_shadowing(
+        False, r.scene.view.ShadowType.PCF),
+    "ambient occlusion off": lambda r: r.scene.view.set_ambient_occlusion(False),
+    "post-processing off": lambda r: r.scene.view.set_post_processing(False),
+    "a blank frame first": lambda r: r.render_to_image(),
 }
 UP = (0.0, 1.0, 0.0)
 
 
-def draw(arm, data, out, off):
+def draw(arm, data, out, change):
     sys.path.insert(0, os.getcwd())
     from src import loader
     from src.messages import RenderConfig
@@ -52,8 +55,8 @@ def draw(arm, data, out, off):
     r = Renderer(RenderConfig(
         render_size=512, views=8, elevations=(20.0,), save_renders_dir=None,
         render_format="png", budget_bytes=1 << 29, collection_root=data))
-    if off:
-        STAGES[off](r._renderer.scene.view)
+    if change:
+        CHANGES[change](r._renderer)
     if arm == "shifted":
         r._renderer.render_to_image()
     shots = []
@@ -81,15 +84,15 @@ def main():
     p.add_argument("--draw", nargs=3, help=argparse.SUPPRESS)
     args = p.parse_args()
     if args.draw:
-        arm, out, off = args.draw
-        draw(arm, args.data, out, off)
+        arm, out, change = args.draw
+        draw(arm, args.data, out, change)
     with tempfile.TemporaryDirectory() as tmp:
-        def shoot(arm, off=""):
+        def shoot(arm, change=""):
             subprocess.run([sys.executable, __file__, "--data", str(args.data),
-                            "--draw", arm, f"{tmp}/shots.npy", off], check=True)
+                            "--draw", arm, f"{tmp}/shots.npy", change], check=True)
             return np.load(f"{tmp}/shots.npy")
         shots = {arm: shoot(arm) for arm in ARMS}
-        without = {off: pixels(shoot("large", off), shoot("small", off)) for off in STAGES}
+        changed = {c: pixels(shoot("large", c), shoot("small", c)) for c in CHANGES}
     sys.path.insert(0, os.getcwd())
     from render_drift import drift
     from src.embedder import Embedder
@@ -102,9 +105,9 @@ def main():
         cos = drift(vecs[arm], vecs["small"])
         print(f"  {arm:8s} {pixels(shots[arm], shots['small'])}, "
               f"1-cos median {np.median(cos):.1e} max {cos.max():.1e}")
-    print("`large` against `small` with a stage off in both")
-    for off, line in without.items():
-        print(f"  no {off:18s} {line}")
+    print("`large` against `small`, changed alike in both")
+    for change, line in changed.items():
+        print(f"  {change:22s} {line}")
 
 
 if __name__ == "__main__":

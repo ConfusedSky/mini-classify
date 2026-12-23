@@ -203,10 +203,11 @@ against a scratch cache, not the project's entry point.
   sets the dither, which moves the typical view: files in reverse order move
   one by a median 7e-04 in 1 − cosine (`sample60`, so400m at 512 px).
   Open3D's *default far plane* remembers earlier meshes and the last camera and
-  drops cast shadows, so `_shoot` sets its own. The *shadow pass* itself still
-  depends on which meshes came before; turning post-processing off does not
-  stop that, turning shadows off does. Read any A/B against a reversed-order run
-  of the baseline (`eval/render_drift.py`), in the same file order for both arms.
+  drops cast shadows, so `_shoot` sets its own; do not go back to the default.
+  The *first frame of the process* sets a state of the shadow pass that later
+  meshes do not change. Turning post-processing off stops only the first of the
+  three. Read any A/B against a reversed-order run of the baseline
+  (`eval/render_drift.py`), in the same file order for both arms.
 - **`read_binary_stl`: the file outvotes a lying header** (commit `bd6be81`,
   for Materialise Magics files). The remaining guards — ASCII detection,
   finite/magnitude bound, whole-record remainder — are deliberate; don't
