@@ -89,6 +89,9 @@ this is the quick "what did we decide about X" index. A question graduates here
 - **Prefetch mesh loads** — obsolete; the numpy STL parser took `mesh-wait`
   from 18.6% of a run to 0.4%.
   [2026-08-13 instrumented](docs/learnings/2026-08-13-instrumented.md)
+- **Upload the mesh once** — done; the pose tiles move the camera over one
+  upload, and since 2026-12-22 the views turn that same upload through its scene
+  transform. [2026-12-22 one upload and an exact fit](docs/learnings/2026-12-22-one-upload-and-an-exact-fit.md)
 - **Split the VLM pass from the render pass** — closed by removal; the arbiter
   is a thread pool of network calls, so no second model lands on the 4060.
 - **Dedup pass over the wave-1 `src/` modules** — done; keying helpers moved to

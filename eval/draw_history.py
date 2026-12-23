@@ -70,6 +70,7 @@ def main():
                             "--draw", arm, f"{tmp}/{arm}.npy"], check=True)
         shots = {arm: np.load(f"{tmp}/{arm}.npy") for arm in ARMS}
     sys.path.insert(0, os.getcwd())
+    from render_drift import drift
     from src.embedder import Embedder
     e = Embedder(["miniature"], model_name="google/siglip2-so400m-patch16-512")
     vecs = {arm: np.concatenate([e.embed_images(list(m)).float().cpu().numpy() for m in s])
@@ -78,7 +79,7 @@ def main():
           f"{shots['small'].shape[1]} frames, each arm against `small`")
     for arm in ARMS[1:]:
         d = np.abs(shots[arm].astype(int) - shots["small"])
-        cos = 1 - (vecs[arm] * vecs["small"]).sum(-1)
+        cos = drift(vecs[arm], vecs["small"])
         same = (d.reshape(d.shape[0] * d.shape[1], -1).max(1) == 0).sum()
         print(f"  {arm:8s} identical frames {same}/{d.shape[0] * d.shape[1]}, max {d.max()}/255, "
               f"differing {(d > 0).mean():.2%}, over 2/255 {(d > 2).mean():.3%}, "

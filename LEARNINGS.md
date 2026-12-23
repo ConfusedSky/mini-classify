@@ -382,6 +382,18 @@ notes at the bottom are amended in place. Open work is tracked separately in
   cutoff; Jev's ambiguity answer needs 0.60–0.75, not 0.5. Confidence sd per
   model is 0.022, and 19 of 219 answers change over ten runs.
 
+- [One upload and an exact fit](docs/learnings/2026-12-22-one-upload-and-an-exact-fit.md)
+  — `sample60`, `lib120` and the renderer pilot, local NVMe, against
+  embed-cache512. `views` turns the pose pass's upload instead of making a
+  second one, and fits over every vertex. **Render child 676 → 380 ms/model**
+  (`sample60`, performance), nothing end to end while the 4060 binds, and
+  1.52× with a small tower standing in for a cheap parent. Vectors move by
+  about what main moves them on its own, pilot nDCG@20 0.8793 against 0.8785
+  re-rendered and 0.8801 stored, labels 185/201 against 186 (one tie), so **no cache version bump**. Open3D's default
+  far plane remembers earlier meshes and drops cast shadows; a fixed one stops
+  that but **does not lower the reverse-order floor**, which is mostly dither
+  stepped once per frame.
+
 ## Evergreen notes
 
 - [Queries and filters](docs/learnings/queries-and-filters.md) — open-set
