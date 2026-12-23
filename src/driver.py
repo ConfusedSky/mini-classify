@@ -64,6 +64,7 @@ from src.messages import (
     CacheContext,
     ChildStages,
     EmbedRenderTask,
+    EmbedTilesRequest,
     EmbedViews,
     Embedded,
     EndOfInput,
@@ -321,16 +322,22 @@ def run(cfg: DriverConfig) -> None:
                         # embed_tiles returns at the async launch; the
                         # forward's wait is on_tile_embeds' `.cpu()`
                         with stage("pose-embed"):
-                            embeds = embedder.embed_tiles(poser.on_tiles(m))
-                            out = poser.on_tile_embeds(embeds)
+                            out = poser.on_tiles(m)
+                            if isinstance(out, EmbedTilesRequest):
+                                out = poser.on_tile_embeds(
+                                    embedder.embed_tiles(out))
                         if out is not None:         # None: parked on the arbiter
-                            dispatch(out)
+                            dispatch(out)           # PoseRenderTask: a second look
                     case EmbedViews():
                         with stage("embed"):
                             embedded = embedder.embed_views(m)
                         done.on(embedded)
-                    case Rendered() | Failure():
+                    case Rendered():
                         done.on(m)
+                    case Failure():
+                        done.on(m)
+                        poser.drop(m.index)   # a failed second look leaves the
+                                              # first look's tiles stashed
                     case _:
                         raise TypeError(
                             f"unexpected message on results: {type(m).__name__}")

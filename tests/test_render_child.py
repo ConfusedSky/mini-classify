@@ -20,7 +20,8 @@ from src.loader import LoadedMesh
 from src.messages import (ChildStages, EmbedRenderTask, EmbedViews, EndOfInput,
                           Failure, PoseRenderTask, PoseTiles, Release,
                           Rendered, RenderConfig)
-from src.pose import Pose
+from src.pose import Pose, TileRecipe
+from src.renderer import UP_TILE_AZIMUTHS
 
 POSE = Pose(up=(0.0, 0.0, 1.0), confidence=0.9, source="geometry", v=4)
 CFG = RenderConfig(render_size=64, views=8, elevations=(20.0, -20.0),
@@ -94,12 +95,12 @@ class FakeRenderer:
     def is_resident(self, index):
         return index in self._resident
 
-    def pose_tiles(self, lm, index):
+    def pose_tiles(self, lm, index, *, candidates, n_az):
         self.log.append(("pose_tiles", index))
         if self.fail_tiles:
             raise RuntimeError("filament aborted on an empty AABB")
         self._resident.add(index)
-        return [[np.zeros((4, 4, 3), np.uint8)] * 2 for _ in range(6)]
+        return [[np.full((4, 4, 3), i, np.uint8)] * n_az for i in candidates]
 
     def views(self, lm, index, up):
         self.log.append(("views", index, lm is None))
@@ -221,6 +222,59 @@ def test_force_escalate_rides_the_task_across_and_back(monkeypatch, trap_exit):
                            EndOfInput()]),
             results, CFG)
     assert [m.force_escalate for m in results.sent] == [False, True]
+
+
+# --- the tile recipe: which ups get rendered --------------------------------
+
+RECIPE = TileRecipe(px=32, azimuths=1, siglip_range=1.0)
+
+
+def looks(monkeypatch, tasks, geo, recipe=RECIPE):
+    log = []
+    results = RecordingResults(log)
+    monkeypatch.setattr(render_child, "Renderer", lambda cfg: FakeRenderer(log))
+    monkeypatch.setattr(render_child, "loader", FakeLoader(log))
+    monkeypatch.setattr(render_child.pose, "up_axis_scores",
+                        lambda mesh: np.array(geo))
+    with pytest.raises(ExitCalled):
+        render_child.run_child(ScriptedTasks([*tasks, EndOfInput()]), results,
+                               replace(CFG, tile_recipe=recipe))
+    return results.sent, log
+
+
+@pytest.mark.parametrize("geo, ups", [
+    ([0.5, 0.01, 0, 0, 0, 0], []),                   # decisive: no tiles at all
+    ([0.001, 0, 0, 0, 0, 0], [0, 2]),                # no base: +Z and +Y
+    ([0.30, 0.31, 0, 0.29, 0, 0], [0, 1, 2, 3]),     # plus what geometry argues
+])
+def test_a_first_look_renders_only_the_ups_that_can_win(monkeypatch, trap_exit,
+                                                        geo, ups):
+    (m,), _ = looks(monkeypatch, [PoseRenderTask(Path("/c/a.stl"), 0)], geo)
+    assert list(m.tiles) == ups
+    assert all(len(row) == 1 for row in m.tiles.values())
+    assert np.array_equal(m.geo_scores, geo)
+
+
+def test_without_a_recipe_every_up_is_rendered_however_decisive_geometry_is(
+        monkeypatch, trap_exit):
+    (m,), _ = looks(monkeypatch, [PoseRenderTask(Path("/c/a.stl"), 0)],
+                    [0.5, 0, 0, 0, 0, 0], recipe=None)
+    assert list(m.tiles) == [0, 1, 2, 3, 4, 5]
+    assert all(len(row) == UP_TILE_AZIMUTHS for row in m.tiles.values())
+
+
+def test_a_second_look_renders_what_it_is_told_from_the_resident_mesh(
+        monkeypatch, trap_exit):
+    f = Path("/c/a.stl")
+    (_, second), log = looks(
+        monkeypatch, [PoseRenderTask(f, 0),
+                      PoseRenderTask(f, 0, candidates=(1, 3, 4, 5))],
+        [0.001, 0, 0, 0, 0, 0])
+    # each tile is filed under the up it shows (the fake paints the index)
+    assert {i: row[0][0, 0, 0] for i, row in second.tiles.items()} == \
+        {1: 1, 3: 3, 4: 4, 5: 5}
+    assert second.geo_scores is None
+    assert log.count(("load", "a")) == 1
 
 
 # --- Failure conversion ------------------------------------------------------

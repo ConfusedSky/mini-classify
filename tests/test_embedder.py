@@ -86,6 +86,7 @@ class FakeModel:
     # the width `query_budget` reads, in the place a real config keeps it
     config = types.SimpleNamespace(
         text_config=types.SimpleNamespace(max_position_embeddings=64))
+    dtype = torch.float16
 
     def to(self, device):
         return self
@@ -137,6 +138,20 @@ def test_embed_tiles_contract(fake):
     assert out.embeds.dtype == torch.float16             # the model's dtype
     norms = out.embeds.float().norm(dim=-1)
     assert torch.allclose(norms, torch.ones(4), atol=5e-3)  # row-normalised
+
+
+def test_embed_tiles_at_px_resizes_and_skips_the_processor(fake):
+    emb, proc = fake
+    seen = []
+    emb._eager_image_features = lambda pixel_values, **kw: (
+        seen.append((pixel_values, kw)) or pixel_values.flatten(1)[:, :DIM])
+    white = np.full((3, 8, 8, 3), 255, np.uint8)
+    proc.image_calls.clear()
+    out = emb.embed_tiles(EmbedTilesRequest(Path("m.stl"), 7, white, px=4))
+    ((x, kw),) = seen
+    assert x.shape == (3, 3, 4, 4) and torch.all(x == 1.0)    # [-1, 1], CHW
+    assert kw == {"interpolate_pos_encoding": True}
+    assert out.embeds.shape == (3, DIM) and not proc.image_calls
 
 
 def test_embed_views_contract(fake):
