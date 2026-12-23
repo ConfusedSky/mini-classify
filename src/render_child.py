@@ -59,7 +59,7 @@ def _handle(msg, renderer: Renderer):
         with stage("mesh-load"):
             lm = loader.get(msg.file)
         with stage("pose-geometry"):
-            geo_scores = pose.up_axis_scores(lm.mesh)  # the mesh never crosses
+            geo_scores = pose.up_axis_scores(lm.tris)  # the mesh never crosses
         with stage("pose-render"):                     # the boundary, so its
             tiles = renderer.pose_tiles(lm, msg.index)  # geometry evidence must
         # force_escalate is echoed, never acted on: the child renders the same

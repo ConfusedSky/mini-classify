@@ -9,7 +9,6 @@ from PIL import Image
 
 REPO = Path.home() / "Documents/tests/mini-classify"
 sys.path.insert(0, str(REPO))
-import open3d as o3d
 from src import loader, pose
 from src.messages import RenderConfig
 from src.renderer import Renderer, orbit_camera
@@ -49,23 +48,20 @@ def main():
         if all((OUT / f"{m['key']}_v{i}.png").exists() for i in range(len(S["angles"]))):
             continue
         lm = loader.get(m["path"])
-        rm = r._admit(lm, n, pin=False)
-        rot = o3d.geometry.TriangleMesh(rm.mesh)
-        rot.rotate(pose.rotation_to_z_up(np.asarray(m["up"], dtype=float)), center=(0, 0, 0))
-        verts = np.asarray(rot.vertices)
+        R = pose.rotation_to_z_up(np.asarray(m["up"], dtype=float))
+        rot = (lm.tris @ R.T).astype(np.float32)
+        verts = rot.reshape(-1, 3)
+        center = (verts.min(0).astype(float) + verts.max(0)) / 2
         if len(verts) > 200_000:
             verts = verts[np.random.default_rng(0).choice(len(verts), 200_000, replace=False)]
-        center = np.asarray(rot.get_axis_aligned_bounding_box().get_center(), dtype=float)
-        r._hide_visible()
-        scene = r._renderer.scene
-        scene.add_geometry(ROTATED_NAME, rot, r._material)
+        r.scene.add(ROTATED_NAME, loader.LoadedMesh(lm.file, rot, rot.nbytes))
+        r.scene.show(ROTATED_NAME)
         try:
             imgs = r._shoot(tight_cams(verts, center, S["angles"]))
         finally:
-            scene.remove_geometry(ROTATED_NAME)
+            r.scene.remove(ROTATED_NAME)
         for i, im in enumerate(imgs):
             Image.fromarray(im).save(OUT / f"{m['key']}_v{i}.png", compress_level=1)
-        r.resident.clear()
         if n % 20 == 0:
             print(f"[{n}/{len(S['sample'])}] {time.time()-t0:.0f}s", flush=True)
     print(f"done {time.time()-t0:.0f}s", flush=True)

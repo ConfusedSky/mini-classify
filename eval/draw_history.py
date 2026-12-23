@@ -18,6 +18,9 @@ change removed whatever carried the history.
 the smallest is known to leave a mark on the shadows. On other --data the two
 can match and prove nothing.
 
+It draws through Open3D, which `shifted` and the changes need for its blank
+frame and its switches. MINI_RENDERER=module runs the other arms on our module.
+
   cd <checkout> && python <this file> [--data DIR]
 
 Runs the `src/` of the checkout it is started from, so main and a branch are
@@ -51,8 +54,7 @@ def draw(arm, data, out, change):
     from src.renderer import Renderer
     files = sorted(data.rglob("*.stl"))
     meshes = [loader.get(f) for f in files if f.stat().st_size < 40e6]
-    meshes.sort(key=lambda lm: np.linalg.norm(
-        lm.mesh.get_axis_aligned_bounding_box().get_extent()))
+    meshes.sort(key=lambda lm: np.linalg.norm(np.ptp(lm.tris, axis=(0, 1))))
     middle = len(meshes) // 2
     targets = meshes[middle - 2:middle + 3]
     fillers = meshes[-5:] if arm == "large" else meshes[:5]
@@ -60,9 +62,9 @@ def draw(arm, data, out, change):
         render_size=512, views=8, elevations=(20.0,), save_renders_dir=None,
         render_format="png", budget_bytes=1 << 29, collection_root=data))
     if change:
-        CHANGES[change](r._renderer)
+        CHANGES[change](r.scene._renderer)
     if arm == "shifted":
-        r._renderer.render_to_image()
+        r.scene._renderer.render_to_image()
     shots = []
     for i, lm in enumerate(m for pair in zip(fillers, targets) for m in pair):
         tiles = [t for row in r.pose_tiles(lm, i) for t in row]
@@ -90,13 +92,16 @@ def main():
     if args.draw:
         arm, out, change = args.draw
         draw(arm, args.data, out, change)
+    ours = os.environ.setdefault("MINI_RENDERER", "open3d") != "open3d"
+    arms = [a for a in ARMS if not (ours and a == "shifted")]
+    changes = {} if ours else CHANGES
     with tempfile.TemporaryDirectory() as tmp:
         def shoot(arm, change=""):
             subprocess.run([sys.executable, __file__, "--data", str(args.data),
                             "--draw", arm, f"{tmp}/shots.npy", change], check=True)
             return np.load(f"{tmp}/shots.npy")
-        shots = {arm: shoot(arm) for arm in ARMS}
-        changed = {c: pixels(shoot("large", c), shoot("small", c)) for c in CHANGES}
+        shots = {arm: shoot(arm) for arm in arms}
+        changed = {c: pixels(shoot("large", c), shoot("small", c)) for c in changes}
     sys.path.insert(0, os.getcwd())
     from render_drift import drift
     from src.embedder import Embedder
@@ -105,7 +110,7 @@ def main():
             for arm, s in shots.items()}
     print(f"src from {os.getcwd()}: {shots['small'].shape[0]} models x "
           f"{shots['small'].shape[1]} frames, each arm against `small`")
-    for arm in ARMS[1:]:
+    for arm in arms[1:]:
         cos = drift(vecs[arm], vecs["small"])
         print(f"  {arm:8s} {pixels(shots[arm], shots['small'])}, "
               f"1-cos median {np.median(cos):.1e} max {cos.max():.1e}")

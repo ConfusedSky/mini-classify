@@ -380,7 +380,6 @@ notes at the bottom are amended in place. Open work is tracked separately in
   27/27 triaged parts at 17% false alarms, and Jev 25/27 at 13% with a 0.35
   cutoff; Jev's ambiguity answer needs 0.60–0.75, not 0.5. Confidence sd per
   model is 0.022, and 19 of 219 answers change over ten runs.
-
 - [One upload and an exact fit](docs/learnings/2026-12-22-one-upload-and-an-exact-fit.md)
   — `sample60`, `lib120` and the renderer pilot, local NVMe, against
   embed-cache512. `views` turns the pose pass's upload instead of making a
@@ -393,6 +392,15 @@ notes at the bottom are amended in place. Open work is tracked separately in
   that but **does not lower the reverse-order floor**, mostly dither stepped once
   per frame. The first frame of a process also leaves a mark on the shadows, so
   turning post-processing off is not enough to make renders repeatable.
+- [Our own Filament module](docs/learnings/2026-12-22-our-own-filament-module.md)
+  — no cache read; `sample60`, `lib120` and the 602-file local library, 8 views
+  at 512 px. **The render child goes from 917 to 257 ms a model under load**
+  (`lib120`, balanced, one run each, stacked on the one-upload change), the whole
+  run only 1.11x because the 4060 binds, and 1.27x once merged with the changes
+  that speed the parent up. Views differ from Open3D's by a median
+  1.8e-06, against 6.8e-04 for the same renderer in another order; geometry
+  scores are bit-identical on 602/602. Why order matters: Filament's dithering
+  draws from one generator per engine, once a frame.
 
 ## Evergreen notes
 

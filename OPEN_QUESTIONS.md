@@ -55,8 +55,15 @@ never pool `hard` into an accuracy.
   of pixels), a different image, not the same image de-noised. And there is
   no finer knob: every `ColorGrading` quality × tone-mapping combination in
   Open3D's binding still dithers (all unstable, all 41–54/255 from
-  production) — Filament's dither switch is not exposed separately. What
-  remains is the adoption decision: the toggle moves margins by median
+  production) — Filament's dither switch is not exposed separately. **It is
+  within reach since 2026-12-22**: `src/filament_scene.cpp` holds the `View`, and
+  one `view.setDithering(View::Dithering::NONE)` in `open` keeps the tone
+  mapping. The cause is known too. Filament's post-processing takes one number
+  for each frame from a generator the whole engine shares, so a render depends
+  on how many frames came before it (docs/learnings/
+  2026-12-22-our-own-filament-module.md). What
+  remains is the adoption decision, whose numbers below are for the blunt
+  toggle: the toggle moves margins by median
   1.3e-01 / max 3.5e-01 on these models — every pixel, embedding and margin
   changes — so
   adopting it is a `POSE_CACHE_VERSION` **and** `EMBED_CACHE_VERSION` bump

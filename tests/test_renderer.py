@@ -4,15 +4,17 @@ the child-owned render saving — against a fake OffscreenRenderer, because the
 real one needs the GPU and, once created, must live for the process lifetime
 (CLAUDE.md). What the fake pins is the *op log*: which geometry is uploaded,
 shown, turned, and removed. The pixels are the eval harnesses' job."""
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import open3d as o3d
 import pytest
 
+from src import filament_scene
 from src import pose as pose_mod
 from src import renderer as renderer_mod
-from src.loader import LoadedMesh
+from src.loader import LoadedMesh, from_open3d
 from src.messages import RenderConfig
 from src.renderer import (FIT_CHUNK, Renderer, render_key, tensor_mesh,
                           tight_view_cams)
@@ -89,6 +91,7 @@ def make_cfg(tmp_path=None, **over):
 @pytest.fixture
 def rig(monkeypatch):
     log = []
+    monkeypatch.setenv("MINI_RENDERER", "open3d")
     monkeypatch.setattr(renderer_mod, "make_offscreen",
                         lambda size: FakeOffscreen(log))
 
@@ -98,9 +101,9 @@ def rig(monkeypatch):
 
 
 def lm(nbytes=100, name="a.stl", size=(1.0, 1.0, 1.0)):
-    mesh = o3d.geometry.TriangleMesh.create_box(*size)
-    mesh.compute_vertex_normals()            # `loader.load_mesh` always does
-    return LoadedMesh(file=Path(f"/nowhere/{name}"), mesh=mesh, nbytes=nbytes)
+    mesh = from_open3d(o3d.geometry.TriangleMesh.create_box(*size),
+                       f"/nowhere/{name}")
+    return replace(mesh, nbytes=nbytes)
 
 
 # --- shapes ------------------------------------------------------------------
@@ -296,10 +299,10 @@ def test_views_fits_the_turned_mesh_not_the_mesh_as_loaded(rig):
     slab = lm(name="slab.stl", size=(1.0, 2.0, 4.0))
     r, _ = rig()
     r.views(slab, 1, (0.0, 0.0, 1.0))
-    z_up = [np.linalg.norm(e - c) for _, c, e, _ in r._renderer.cams]
-    r._renderer.cams = []
+    z_up = [np.linalg.norm(e - c) for _, c, e, _ in r.scene._renderer.cams]
+    r.scene._renderer.cams = []
     r.views(None, 1, (0.0, 1.0, 0.0))
-    y_up = [np.linalg.norm(e - c) for _, c, e, _ in r._renderer.cams]
+    y_up = [np.linalg.norm(e - c) for _, c, e, _ in r.scene._renderer.cams]
     assert len(z_up) == len(y_up)
     assert not np.allclose(z_up, y_up)
 
@@ -311,13 +314,11 @@ def test_views_fits_every_vertex_of_a_large_mesh(rig):
     # a vertex that no 200k draw of this seed holds, so a seeded sample misses it
     sampled = np.random.default_rng(0).choice(len(verts), 200_000, replace=False)
     verts[np.setdiff1d(np.arange(len(verts)), sampled)[-1]] = (3.9, 3.9, 3.9)
-    mesh = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(verts),
-                                     o3d.utility.Vector3iVector([[0, 1, 2]]))
-    mesh.compute_vertex_normals()
+    big = LoadedMesh(file=Path("/nowhere/big.stl"), nbytes=100,
+                     tris=verts.reshape(-1, 3, 3).astype(np.float32))
     r, _ = rig()
-    r.views(LoadedMesh(file=Path("/nowhere/big.stl"), mesh=mesh, nbytes=100), 1,
-            (0.0, 0.0, 1.0))
-    got = [np.linalg.norm(e - c) for _, c, e, _ in r._renderer.cams]
+    r.views(big, 1, (0.0, 0.0, 1.0))
+    got = [np.linalg.norm(e - c) for _, c, e, _ in r.scene._renderer.cams]
     angles = pose_mod.view_angles(8, [20.0, -20.0])
     assert np.allclose(got, fit_by_projection(verts, np.zeros(3), angles), rtol=1e-5)
 
@@ -326,13 +327,13 @@ def test_views_fits_every_vertex_of_a_large_mesh(rig):
 
 def test_every_shot_sets_its_own_far_plane(rig):
     """Left to Open3D, the far plane carries every mesh drawn before (the
-    comment in `_shoot`). So the same mesh must get the same planes in company
+    docstring of `far_plane`). So the same mesh must get the same planes in company
     as alone, on both paths."""
     def fars(r, index):
-        r._renderer.fars = []
+        r.scene._renderer.fars = []
         r.pose_tiles(lm(size=(1.0, 2.0, 4.0)), index)
         r.views(None, index, (0.0, 1.0, 0.0))
-        return r._renderer.fars
+        return r.scene._renderer.fars
 
     alone, _ = rig()
     company, _ = rig()
@@ -350,11 +351,11 @@ def test_the_far_plane_clears_the_mesh(rig, size, offset):
     bound matters as much: a plane too far out drops cast shadows."""
     r, _ = rig()
     mesh = lm(size=size)
-    mesh.mesh.translate((offset, 0.0, 0.0))
+    mesh.tris[..., 0] += offset
     r.pose_tiles(mesh, 1)
     r.views(None, 1, (0.0, 1.0, 0.0))
     reach = np.linalg.norm(size)                 # the whole diagonal, for slack
-    for (_, center, eye, _), far in zip(r._renderer.cams, r._renderer.fars):
+    for (_, center, eye, _), far in zip(r.scene._renderer.cams, r.scene._renderer.fars):
         dist = np.linalg.norm(eye - center)
         assert dist + reach < far < 30 * dist + 1
         assert far > 1                           # past the near plane
@@ -368,7 +369,7 @@ def test_the_pose_path_keeps_the_fixed_framing(rig):
     r.pose_tiles(lm(), 0)
     rm = r.resident["m0"]
     dists = {round(float(np.linalg.norm(eye - center)), 9)
-             for _, center, eye, _ in r._renderer.cams}
+             for _, center, eye, _ in r.scene._renderer.cams}
     assert dists == {round(rm.radius, 9)}
 
 
@@ -412,7 +413,7 @@ def test_views_uploads_a_mesh_the_pose_pass_never_saw(rig):
 def test_what_goes_up_is_the_tensor_mesh(rig):
     r, _ = rig()
     r.pose_tiles(lm(), 1)
-    assert isinstance(r._renderer.scene.uploaded["m1"], o3d.t.geometry.TriangleMesh)
+    assert isinstance(r.scene._renderer.scene.uploaded["m1"], o3d.t.geometry.TriangleMesh)
 
 
 def test_views_after_the_upload_was_evicted_uploads_again(rig):
@@ -440,12 +441,12 @@ def test_views_without_mesh_on_a_miss_raises(rig):
 def test_views_turns_the_geometry_and_only_it_shows(rig):
     r, _ = rig()
     r.pose_tiles(lm(name="other.stl"), 1)     # in the scene, and visible
-    r._renderer.shots = []
+    r.scene._renderer.shots = []
     r.views(lm(), 2, (0.0, 1.0, 0.0))
     want = np.eye(4)
     want[:3, :3] = pose_mod.rotation_to_z_up((0.0, 1.0, 0.0))
-    assert len(r._renderer.shots) == 16
-    for shown, turns in r._renderer.shots:
+    assert len(r.scene._renderer.shots) == 16
+    for shown, turns in r.scene._renderer.shots:
         assert shown == ["m2"]
         assert np.array_equal(turns[0], want)
 
@@ -456,24 +457,24 @@ def test_pose_tiles_shoots_the_mesh_as_loaded_even_after_views(rig):
     r, _ = rig()
     r.pose_tiles(lm(), 1)
     r.views(None, 1, (0.0, 1.0, 0.0))
-    r._renderer.shots = []
+    r.scene._renderer.shots = []
     r.pose_tiles(lm(), 1)
-    assert r._renderer.shots == [(["m1"], [None])] * 12
+    assert r.scene._renderer.shots == [(["m1"], [None])] * 12
 
 
 def test_views_frees_the_scene_geometry_and_keeps_the_mesh(rig):
     r, _ = rig()
     mesh = lm(size=(1.0, 2.0, 4.0))
-    before = np.asarray(mesh.mesh.vertices).copy()
+    before = mesh.tris.copy()
     r.pose_tiles(mesh, 1)
     r.views(None, 1, (0.0, 1.0, 0.0))
-    assert r._renderer.scene.geoms == {}
-    assert r._visible is None
+    assert r.scene._renderer.scene.geoms == {}
+    assert r.scene._visible is None
     assert r.is_resident(1)
-    assert np.array_equal(np.asarray(r.resident["m1"].mesh.vertices), before)
-    r._renderer.shots = []
+    assert np.array_equal(r.resident["m1"].mesh.tris, before)
+    r.scene._renderer.shots = []
     r.views(None, 1, (0.0, 0.0, 1.0))         # and can be visited at another up
-    assert all(np.array_equal(t[0], np.eye(4)) for _, t in r._renderer.shots)
+    assert all(np.array_equal(t[0], np.eye(4)) for _, t in r.scene._renderer.shots)
 
 
 def test_a_shot_that_raises_leaves_no_turned_geometry_behind(rig, monkeypatch):
@@ -482,28 +483,85 @@ def test_a_shot_that_raises_leaves_no_turned_geometry_behind(rig, monkeypatch):
     r, _ = rig()
     r.pose_tiles(lm(), 1)
     with monkeypatch.context() as m:
-        m.setattr(r._renderer, "render_to_image", lambda: 1 / 0)
+        m.setattr(r.scene._renderer, "render_to_image", lambda: 1 / 0)
         with pytest.raises(ZeroDivisionError):
             r.views(None, 1, (0.0, 1.0, 0.0))
-    assert r._renderer.scene.geoms == {}
-    r._renderer.shots = []
+    assert r.scene._renderer.scene.geoms == {}
+    r.scene._renderer.shots = []
     r.views(lm(), 2, (0.0, 1.0, 0.0))
-    assert all(shown == ["m2"] for shown, _ in r._renderer.shots)
+    assert all(shown == ["m2"] for shown, _ in r.scene._renderer.shots)
 
 
-def test_tensor_mesh_carries_the_loaders_arrays():
-    mesh = lm(size=(1.0, 2.0, 4.0)).mesh
+def test_the_open3d_upload_carries_the_loaders_arrays():
+    mesh = lm(size=(1.0, 2.0, 4.0))
     t = tensor_mesh(mesh)
     # Filament takes the buffers as they are, so the dtype is part of the upload
     assert t.vertex.positions.dtype == o3d.core.float32
     assert t.vertex.normals.dtype == o3d.core.float32
-    assert np.array_equal(t.vertex.positions.numpy(),
-                          np.asarray(mesh.vertices, dtype=np.float32))
-    assert np.array_equal(t.vertex.normals.numpy(),
-                          np.asarray(mesh.vertex_normals, dtype=np.float32))
-    assert np.array_equal(t.triangle.indices.numpy(), np.asarray(mesh.triangles))
+    assert np.array_equal(t.vertex.positions.numpy(), mesh.tris.reshape(-1, 3))
+    assert np.array_equal(t.vertex.normals.numpy(), mesh.normals.reshape(-1, 3))
+    assert np.array_equal(t.triangle.indices.numpy().ravel(), np.arange(36))
     # a triangle attribute would make Open3D duplicate every vertex on upload
     assert "normals" not in t.triangle
+
+
+def test_flat_normals_are_open3ds_for_a_soup():
+    """What a binary STL uploads when Open3D draws it: the normals
+    `compute_vertex_normals` used to give, down to the last bit, with a
+    triangle of no area among them."""
+    tris = np.random.default_rng(0).normal(size=(500, 3, 3)).astype(np.float32)
+    tris[7] = tris[7, 0]
+    soup = o3d.geometry.TriangleMesh(
+        o3d.utility.Vector3dVector(tris.reshape(-1, 3).astype(float)),
+        o3d.utility.Vector3iVector(np.arange(1500).reshape(-1, 3)))
+    soup.compute_vertex_normals()
+    want = np.asarray(soup.vertex_normals).astype(np.float32)
+    assert np.array_equal(renderer_mod.flat_normals(tris), want)
+
+
+def test_bounds_are_open3ds_nans_included():
+    rng = np.random.default_rng(0)
+    for nans in ([], [(3, 1, 2)], [(0, 0, 1)], [(0, 0, 0), (5, 2, 1)]):
+        tris = rng.normal(size=(50, 3, 3)).astype(np.float32)
+        for at in nans:
+            tris[at] = np.nan
+        points = o3d.geometry.PointCloud(
+            o3d.utility.Vector3dVector(tris.reshape(-1, 3).astype(float)))
+        low, high = renderer_mod.bounds(tris)
+        assert np.array_equal(low, points.get_min_bound(), equal_nan=True)
+        assert np.array_equal(high, points.get_max_bound(), equal_nan=True)
+
+
+@pytest.mark.parametrize("where, value", [
+    (..., 3.0), (..., np.nan), ((..., 0), np.nan), ((0, 0, 0), np.nan)])
+def test_a_mesh_without_bounds_is_an_error_before_it_is_uploaded(rig, where, value):
+    """Each made Filament or Open3D raise when the bounds were Open3D's."""
+    r, log = rig()
+    mesh = lm()
+    mesh.tris[where] = value
+    with pytest.raises(ValueError, match="bounds"):
+        r.pose_tiles(mesh, 0)
+    assert not r.resident and not log
+
+
+# --- which scene -------------------------------------------------------------
+
+@pytest.mark.parametrize("problem", [filament_scene.Unavailable, PermissionError,
+                                     AttributeError])
+def test_without_the_module_open3d_draws_and_one_line_says_so(
+        monkeypatch, capsys, problem):
+    """The module is optional: no compiler, no build, or another Open3D must
+    leave a renderer that works."""
+    def unavailable(*args):
+        raise problem("not built")
+    monkeypatch.delenv("MINI_RENDERER", raising=False)
+    monkeypatch.setattr(filament_scene, "FilamentScene", unavailable)
+    monkeypatch.setattr(renderer_mod, "make_offscreen", lambda size: FakeOffscreen([]))
+    r = Renderer(make_cfg())
+    assert isinstance(r.scene, renderer_mod.Open3DScene)
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and "not built" in out
+    assert len(r.views(lm(), 1, (0.0, 1.0, 0.0))) == 16
 
 
 # --- the byte-budgeted LRU ---------------------------------------------------
@@ -553,7 +611,7 @@ def test_evicting_the_visible_mesh_keeps_the_scene_consistent(rig):
     r.release(2)                             # visible, and now evictable
     r.pose_tiles(lm(60, "c.stl"), 3)         # forces m2 out
     assert set(r.resident) == {"m1", "m3"}
-    assert r._visible == "m3"                # no dangling reference to m2
+    assert r.scene._visible == "m3"                # no dangling reference to m2
 
 
 # --- saving (the child owns writing renders) ---------------------------------
