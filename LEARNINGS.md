@@ -384,7 +384,7 @@ notes at the bottom are amended in place. Open work is tracked separately in
 
 - [Keeping both sides fed](docs/learnings/2026-12-22-keeping-both-sides-fed.md)
   — scratch caches, local STLs on NVMe, arbiter off. **Cold indexing 1.31x
-  (60 files, 1.39 to 1.06 s/model) and 1.26x (110 files) from scheduling
+  (60 files, 1.39 to 1.06 s/model) and 1.26-1.30x (110 files) from scheduling
   alone**: a drain that waits once and goes back to admission, `WINDOW` 6, and
   two SigLIP forwards in flight (1.13x of it). Less where meshes are heavy and the
   render child is the limit. Files retire a window at a time,

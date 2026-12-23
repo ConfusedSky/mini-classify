@@ -24,7 +24,7 @@ change:
 
 `sample60` is 60 local STLs matched to `embed-cache512`'s file-size quantiles, run
 twice with the arm order flipped. `lib120` is 120 collection files drawn the same
-way, run once (110 retire in either arm). All in s/model:
+way, run once in each power profile (110 retire in either arm). All in s/model:
 
 | sample | arm | whole cohorts | retirement 8 to n−8 | `steady` |
 |---|---|---|---|---|
@@ -33,8 +33,10 @@ way, run once (110 retire in either arm). All in s/model:
 | | + two forwards in flight | 1.055, 1.062 | 1.015, 1.022 | 1.011, 1.017 |
 | `lib120` | main | 1.486 | 1.498 | 1.496 |
 | | all three | 1.182 | 1.191 | 1.153 |
+| `lib120`, `balanced` | main | 1.604 | 1.617 | 1.631 |
+| | all three, as merged | 1.236 | 1.247 | 1.209 |
 
-**1.31x on `sample60` and 1.26x on `lib120`, read over whole cohorts.** Files
+**1.31x on `sample60`, 1.26x and 1.30x on `lib120`, read over whole cohorts.** Files
 retire a window at a time: six within 2 s, then nothing for 4. A span that is not a
 multiple of six counts part of a cohort, and 8 to n−8 on 60 files is seven and a
 half of them, which reads 1.37x. `steady` flatters a deep window for a second
@@ -116,6 +118,7 @@ second one still running:
 | child SIGKILLed, view forwards running | both landed with their `.npy`; only the 4 files the child still owed got error rows; exit in 0.7 s |
 | child SIGKILLed, tile forwards running | all 6 poses recorded; all 6 files failed, since nobody was left to render views |
 | Ctrl-C to the process group | no error rows, 4 finished files written, exit in 5.2 s (the bounded wait on a child that ignores SIGINT) |
+| child SIGSTOPped, view forwards running (`STALL_S` cut to 6 s) | both landed; the 6 files the child still owed failed as `stopped responding`; exit in 6.0 s |
 | Ctrl-C twice | immediate exit, no error rows, rows and pose cache on disk |
 
 **A child that stops partway through a message used to hang the parent for ever**
