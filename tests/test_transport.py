@@ -113,6 +113,43 @@ def test_flush_is_what_survives_an_os_exit():
     assert got[False] is None, "unflushed send survived os._exit — flush is dead code"
 
 
+def _blocked_child(results):
+    """Spawn target: one message sent, the next stuck halfway down the pipe."""
+    results.send("whole")
+    results.send(BIG)
+    time.sleep(60)
+
+
+def test_a_sender_killed_mid_message_does_not_hang_recv():
+    """The render child spends most of a run here, its feeder partway through
+    a stack of images the parent has not read yet. Killed there (the OOM
+    killer, the driver's own `kill` on a wedge), it used to leave the parent
+    in an untimed read of bytes nobody would send. The messages that did
+    arrive whole still come out."""
+    import multiprocessing as mp
+    ctx = mp.get_context("spawn")
+    results = MpQueueTransport(maxsize=3, ctx=ctx)
+    p = ctx.Process(target=_blocked_child, args=(results,), daemon=True)
+    p.start()
+    results.receive_only()
+    assert results._q._reader.poll(30)      # the child is up and sending
+    time.sleep(0.5)                         # and its pipe is full
+    p.kill()
+    p.join(30)
+
+    got = []
+    reader = threading.Thread(daemon=True, target=lambda: got.extend(
+        [results.recv(timeout=5), results.recv(timeout=0.2),
+         results.recv_nowait()]))
+    reader.start()
+    reader.join(20)
+    assert not reader.is_alive(), "recv is waiting for a dead child's bytes"
+    assert got == ["whole", None, None]
+    t0 = time.monotonic()
+    assert results.recv(timeout=0.2) is None
+    assert time.monotonic() - t0 >= 0.2, "a dead pipe must still pace the caller"
+
+
 def _echo_child(tasks, results):
     """Spawn target: must be module-level so the child can unpickle it."""
     while True:

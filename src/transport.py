@@ -8,6 +8,7 @@ pressure — the parent never blocks on a send.
 """
 import multiprocessing as mp
 import queue as _queue
+import time
 from typing import Any, Protocol
 
 
@@ -33,6 +34,9 @@ class Transport(Protocol):
                                         # buffers, so a last message before it
                                         # (ChildStages, F-7) needs this
 
+    def receive_only(self) -> None:     # the sender lives in another process
+        ...                             # now: let its death read as an end
+
 
 class MpQueueTransport:
     """`mp.Queue` behind the protocol. `maxsize=0` is unbounded.
@@ -52,7 +56,7 @@ class MpQueueTransport:
     def recv_nowait(self):
         try:
             return self._q.get_nowait()
-        except _queue.Empty:
+        except (_queue.Empty, EOFError, OSError):
             return None
 
     def recv(self, timeout=None):
@@ -60,6 +64,16 @@ class MpQueueTransport:
             return self._q.get(timeout=timeout)
         except _queue.Empty:
             return None
+        except (EOFError, OSError):         # see receive_only. End of file is
+            time.sleep(timeout or 0)        # immediate, and callers count on
+            return None                     # the timeout to pace their loop
+
+    def receive_only(self) -> None:
+        """Drop this process's copy of the pipe's write end, once the sender
+        has been spawned with its own. While a copy is open here, a sender
+        killed partway through a message leaves `recv` waiting for the rest of
+        it for ever; without one, that is end of file."""
+        self._q._writer.close()
 
     def close(self) -> None:
         self._q.cancel_join_thread()
