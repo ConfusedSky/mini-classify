@@ -386,7 +386,8 @@ notes at the bottom are amended in place. Open work is tracked separately in
   — scratch caches, local STLs on NVMe, arbiter off. **Cold indexing 1.31x
   (60 files, 1.39 to 1.06 s/model) and 1.26x (110 files) from scheduling
   alone**: a drain that waits once and goes back to admission, `WINDOW` 6, and
-  two SigLIP forwards in flight (1.13x of it). Files retire a window at a time,
+  two SigLIP forwards in flight (1.13x of it). Less where meshes are heavy and the
+  render child is the limit. Files retire a window at a time,
   so a speed read over a fraction of a cohort is wrong by up to 5%. What a dead
   child and a Ctrl-C do with forwards running, the memory six pinned meshes
   cost, and why a child that stops mid-message used to hang the parent. `Done`

@@ -3,7 +3,7 @@
 *2026-12-22. `classify_stls.py`, `--pose-vlm off`, 8 views at 512 px,
 `google/siglip2-so400m-patch16-512`, a fresh scratch cache per run (nothing here
 touched `embed-cache512`). Files on local NVMe with a warm page cache, laptop in
-the `performance` profile, nothing else on either GPU. The STLLibrary volume was
+the `performance` profile unless a figure says otherwise, nothing else on either GPU. The STLLibrary volume was
 not used.*
 
 Main indexed a cold model in about 1.4 s while neither device was busy: the 4060
@@ -50,12 +50,19 @@ because one asked for later sits behind the next forward.
 The 4060 is now the limit on typical files. Its forwards cost about 1.0 s per
 model, so scheduling has little left to give; the next gains have to make the
 forwards cheaper. The heaviest meshes are the exception: on the twelve below the
-render child is the limit and there is no gain. The run took 66 s against main's
-62 s, one run each, so it may be a little slower.
+render child is the limit and there is no gain: 66 s against main's 62 s in one
+pair of runs, 77 s against 77 s in the other.
 
-The 4060 is busy 87 to 92% of a run where it was 66 to 69%. No run here lasted
-three minutes and each started cool, so what the extra heat costs over a full
-collection is unknown.
+**So the gain depends on the meshes.** The 219 hand-labelled ones average 25 MB
+against `lib120`'s 17, and over the whole run they went only from 1.65 to
+1.52 s/model, 1.08x. That pair is not controlled: main ran in the `performance`
+profile and this in `balanced`, hours apart, one run each. But the child was the
+limit for a quarter of it, with the 4060 down to 46% busy. `lib120` is drawn
+evenly over the collection's file sizes, so it is the better guide to a full run.
+
+The 4060 is busy 87 to 92% of a `sample60` or `lib120` run where it was 66 to 69%.
+The longest run here is under six minutes, so what the extra heat costs over a
+full collection is unknown.
 
 **The arbiter does not get worse.** With its calls replaced by sleeps drawn from
 recorded `gemini-3.5-flash` latencies (no network), `sample60` went from 2.45 to
@@ -70,18 +77,25 @@ Nothing is keyed differently. The window changes the order in which the child
 draws, and Filament's output depends on draw history, so vectors do move. The
 same as main's:
 
-| | poses | top-1 | top-3 list | `front_view` | view 1 − cosine, median / max |
+| against main | poses | top-1 | top-3 list | `front_view` | view 1 − cosine, median / max |
 |---|---|---|---|---|---|
 | `sample60` | 60/60 | 60/60 | 60/60 | 55/60 | 4.8e-04 / 6.9e-03 |
 | `lib120` | 108/110 | 107/110 | 99/110 | 103/110 | 3.1e-04 / 3.2e-03 |
+| **`lib120`, main itself, files in reverse** | 107/110 | 103/110 | 93/110 | 92/110 | 8.1e-04 / 9.6e-03 |
 | `sample60`, arbiter replayed | 60/60 | 58/60 | 56/60 | 54/60 | not computed |
 
 Pose margins move too, by a median of 0.012 and at most 0.17 on `sample60`, which
 puts 3 of its 60 models on the other side of the arbiter's gate, and 1 of 110 on
 `lib120`.
 
-How far main moves from itself when it draws the same files in another order has
-not been measured here, so these counts have no floor to be read against yet.
+**All of it is inside main's own floor.** Main run over the same `lib120` files in
+reverse order moves more than this change does in every column, margins included
+(median 0.031 against 0.004, 3 gate crossings against 1). Both poses this change
+moved on `lib120` move the same way there. One run each, main's reversed one in the `balanced` profile.
+
+On the 219 hand-labelled meshes (`labels/`, arbiter off) no pick moved: 185 of the
+201 poolable labels are right on main and here, and 42 models fall under the gate
+against 45.
 
 Two runs of one arm write byte-identical `.npy` files, and so do the arms with one
 and two forwards in flight. The second forward therefore moves nothing; the rest
@@ -122,14 +136,18 @@ thread between a message's header and its body in the same way.
 The twelve heaviest STLs of a 602-model local copy of the collection, 102 to
 221 MB on disk. The full collection has files up to 404 MiB, and its worst six
 neighbours in walk order hold about 1.0 GiB against this sample's 0.8, so a full
-run can go somewhat higher. One run each:
+run can go somewhat higher. Peaks of two runs each, one in the `performance` and
+one in the `balanced` profile:
 
 | peak | main | window 6 |
 |---|---|---|
-| child RSS | 3.5 GB | 5.0 GB |
-| both processes, PSS | 6.9 GB | 8.0 GB |
-| iGPU GTT, above idle | 2.5 GB | 3.8 GB |
-| 4060 | 2.9 GB | 2.9 GB |
+| child RSS | 3.5, 3.5 GB | 5.0, 4.8 GB |
+| both processes, PSS | 6.9, 7.7 GB | 8.0, 8.2 GB |
+| iGPU GTT, above idle | 2.5, 2.5 GB | 3.8, 3.8 GB |
+| 4060 | 2.9 GB | 2.9 GB (first run only) |
+
+The parent's own peak, 5 to 8 GB in either arm, is SigLIP's weights passing through
+host memory at start-up and not the window; it settles near 3 GB.
 
 ## Reading `--instrument` now
 
