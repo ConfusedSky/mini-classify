@@ -454,8 +454,8 @@ GEO_CONFIDENT = np.array([0.5, 0.01, 0.0, 0.0, 0.0, 0.0])   # margin 1.98
 
 
 def tile_grid(n_az=2):
-    return [[np.zeros((4, 4, 3), np.uint8) for _ in range(n_az)]
-            for _ in range(6)]
+    return {i: [np.zeros((4, 4, 3), np.uint8) for _ in range(n_az)]
+            for i in range(6)}
 
 
 def sig_tile_embeds(win=0, n_az=2):

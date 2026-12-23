@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from src import messages as M
-from src.pose import Pose
+from src.pose import Pose, TileRecipe
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -36,13 +36,14 @@ def queue_crossers():
         # force_escalate non-default: it crosses to the child and back, so a
         # field that failed to pickle would look like the flag doing nothing
         M.PoseRenderTask(file=Path("a.stl"), index=0, force_escalate=True),
+        M.PoseRenderTask(file=Path("a.stl"), index=0, candidates=(1, 3, 4, 5)),
         M.EmbedRenderTask(file=Path("a.stl"), index=1, pose=pose(),
                           needs_embed=False),
         M.Release(file=Path("a.stl"), index=2),
         M.EndOfInput(),
         M.PoseTiles(file=Path("a.stl"), index=3,
                     geo_scores=np.arange(6, dtype=float),
-                    tiles=[[tile(), tile()] for _ in range(6)],
+                    tiles={i: [tile(), tile()] for i in range(6)},
                     force_escalate=True),
         M.EmbedViews(file=Path("a.stl"), index=4, pose=pose(),
                      views=[tile() for _ in range(16)]),
@@ -50,7 +51,8 @@ def queue_crossers():
         M.Failure(file=Path("a.stl"), index=6, error="boom"),
         M.RenderConfig(render_size=384, views=8, elevations=(20.0, -20.0),
                        save_renders_dir=None, render_format="jpg",
-                       budget_bytes=1 << 28, collection_root=Path("/stl")),
+                       budget_bytes=1 << 28, collection_root=Path("/stl"),
+                       tile_recipe=TileRecipe(384, 1, 0.0361)),
     ]
 
 
@@ -89,6 +91,9 @@ def eq(a, b):
             assert np.array_equal(x, y)
         elif isinstance(x, list) and x and isinstance(x[0], (list, np.ndarray)):
             assert np.array_equal(np.asarray(x), np.asarray(y))
+        elif isinstance(x, dict) and any(isinstance(v, list) for v in x.values()):
+            assert x.keys() == y.keys()
+            assert all(np.array_equal(x[k], y[k]) for k in x)
         elif dataclasses.is_dataclass(x) and not isinstance(x, type):
             eq(x, y)
         else:

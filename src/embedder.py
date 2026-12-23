@@ -243,6 +243,9 @@ class Embedder:
         # The 4060 via CUDA; `load_siglip` picks the dtype off this.
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.model, self.processor = load_siglip(model_name, self.device)
+        # `_embed_resized` stays on the uncompiled forward: its batch is one to
+        # six tiles, and every new batch size would pay the compile again.
+        self._eager_image_features = self.model.get_image_features
         if compile_image_forward:
             # compile the bound method — wrapping the model only intercepts
             # forward() and get_image_features silently stays eager. Lazy: the
@@ -276,8 +279,22 @@ class Embedder:
         which is the view path's knob. The tensor stays on device; the Poser
         pulls it off the GPU.
         """
-        return TileEmbeds(file=m.file, index=m.index,
-                          embeds=self.embed_images(list(m.tiles)))
+        embeds = (self.embed_images(list(m.tiles)) if m.px is None
+                  else self._embed_resized(m.tiles, m.px))
+        return TileEmbeds(file=m.file, index=m.index, embeds=embeds)
+
+    @torch.no_grad()
+    def _embed_resized(self, images: np.ndarray, px: int) -> torch.Tensor:
+        """Row-normalised embeddings of (n, H, W, 3) uint8 images read at `px`
+        square by the same tower, its position embeddings interpolated. The
+        processor's bilinear resize and [-1, 1] scaling, done on the device."""
+        x = torch.from_numpy(images).to(self.device).permute(0, 3, 1, 2).float()
+        x = torch.nn.functional.interpolate(
+            x, (px, px), mode="bilinear", antialias=True, align_corners=False)
+        feat = as_tensor(self._eager_image_features(
+            pixel_values=(x / 127.5 - 1).to(self.model.dtype),
+            interpolate_pos_encoding=True))
+        return torch.nn.functional.normalize(feat, dim=-1)
 
     def embed_views(self, m: EmbedViews) -> Embedded:
         """Embed the classification views; the pose rides through untouched.

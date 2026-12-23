@@ -118,6 +118,25 @@ def test_pose_tiles_n_az_defaults_to_production_and_is_a_camera_subset(rig):
         assert all(a in four for a in want), n
 
 
+def test_pose_tiles_of_a_subset_shoots_the_cameras_the_full_grid_would(rig):
+    r, _ = rig()
+    r.pose_tiles(lm(), 0, n_az=1)
+    full = list(r._renderer.cams)
+    r._renderer.cams.clear()
+    assert len(r.pose_tiles(lm(), 1, n_az=1, candidates=(0, 3))) == 2
+    for got, want in zip(r._renderer.cams, (full[0], full[3]), strict=True):
+        assert all(np.array_equal(a, b) for a, b in zip(got, want))
+
+
+def test_pose_tiles_of_no_candidates_pins_without_uploading(rig):
+    r, log = rig()
+    assert r.pose_tiles(lm(), 0, candidates=()) == []
+    assert r.resident["m0"].in_flight and r.is_resident(0)
+    assert log == [] and not r.resident["m0"].uploaded
+    r.views(None, 0, (0, 0, 1))              # the revisit still needs no mesh
+    assert ("add", "m0") not in log
+
+
 # `rotation_to_z_up`'s pin moved to tests/test_pose.py with the function
 # (2026-08-19). It asserts against Open3D directly now rather than against
 # transcribed matrices, which is the stronger form of the same claim.

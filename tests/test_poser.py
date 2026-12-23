@@ -22,7 +22,8 @@ import pytest
 import torch
 
 from src import pose
-from src.messages import Failure, PoseTiles, Resolved, TileEmbeds
+from src.messages import (Failure, PoseRenderTask, PoseTiles, Resolved,
+                          TileEmbeds)
 from src.poser import Poser, VlmConfig
 
 # One text-probe dimension: upright_scores == 2 * embed value, so the tile
@@ -65,7 +66,7 @@ def tile(v):
 
 def grid_tiles(n_az=2):
     # 6 candidates x n_az azimuths; pixel value encodes (candidate, azimuth)
-    return [[tile(c * 10 + a) for a in range(n_az)] for c in range(6)]
+    return {c: [tile(c * 10 + a) for a in range(n_az)] for c in range(6)}
 
 
 def sig_embeds(win, n_az=2):
@@ -286,6 +287,135 @@ def test_vlm_call_sees_the_grids_first_column_as_pil():
     (tiles,) = seen
     assert len(tiles) == 6                 # six candidates, azimuth 0 only
     assert [np.asarray(im)[0, 0, 0] for im in tiles] == [0, 10, 20, 30, 40, 50]
+
+
+# --- a tile recipe: one look, or two ----------------------------------------
+
+RECIPE = pose.TileRecipe(px=384, azimuths=1, siglip_range=1.0)
+FIRST, REST = (0, 2), (1, 3, 4, 5)          # what GEO_BASELESS gets tiled
+
+
+def look(poser, scores, geo=None, force_escalate=False):
+    """One round trip: tiles for the ups in `scores`, embedded to those upright
+    scores (upright_scores is 2 x the embedding here)."""
+    out = poser.on_tiles(PoseTiles(
+        file=F, index=7, geo_scores=geo, force_escalate=force_escalate,
+        tiles={i: [tile(i * 10)] for i in scores}))
+    if not scores:
+        return out
+    assert out.px == RECIPE.px and len(out.tiles) == len(scores)
+    return poser.on_tile_embeds(TileEmbeds(
+        F, 7, torch.tensor([[s / 2] for s in scores.values()])))
+
+
+def pruned_poser(**cfg):
+    poser, done, arb = make_poser(**cfg)
+    poser.recipe = RECIPE
+    return poser, done, arb
+
+
+def test_decisive_geometry_resolves_with_no_tiles_and_stays_answered():
+    poser, done, arb = pruned_poser(backend="gemini")
+    assert look(poser, {}, GEO_CONFIDENT) == Resolved(F, 7, pose_changed=False)
+    p = done.poses[-1][2]
+    assert (p.up, p.source, p.margin) == ((0.0, 0.0, 1.0), "geometry", 0.98)
+    assert p.arbitrated is None and not arb.calls and not poser._stash
+    # a margin of None would read as a miss and re-pose the model every run
+    assert pose.pose_is_sufficient(p.to_cache(), True, pose.MARGIN_THRESHOLD)
+
+
+def test_geometry_alone_reports_a_margin_its_base_evidence_supports():
+    poser, done, _ = pruned_poser()
+    geo = np.array([0.018, 0.001, 0.0, 0.0, 0.0, 0.0])   # best just under the floor
+    look(poser, {}, geo)
+    assert done.poses[-1][2].margin == pytest.approx(
+        pose.combine_up(geo, np.zeros(6))[1], abs=1e-3)
+
+
+def test_a_clear_first_look_resolves():
+    poser, done, _ = pruned_poser()
+    assert look(poser, {0: 0.0, 2: 0.9}, GEO_BASELESS) == \
+        Resolved(F, 7, pose_changed=True)
+    assert done.poses[-1][2].up == (0.0, 1.0, 0.0)
+    assert not poser._stash
+
+
+def test_an_unsure_first_look_asks_for_the_ups_it_left_out():
+    """The one way an up that is neither +Z nor +Y wins without geometry."""
+    poser, done, _ = pruned_poser()
+    ask = look(poser, {0: 0.2, 2: 0.1}, GEO_BASELESS)
+    assert ask == PoseRenderTask(F, 7, candidates=REST)
+    assert not done.poses                      # nothing decided yet
+    assert look(poser, {1: 0.0, 3: 1.5, 4: 0.0, 5: 0.0}) == \
+        Resolved(F, 7, pose_changed=True)
+    (_, _, p), = done.poses
+    assert p.up == (0.0, -1.0, 0.0)
+    assert not poser._stash
+
+
+def test_there_is_no_third_look():
+    poser, done, _ = pruned_poser()
+    look(poser, {0: 0.2, 2: 0.1}, GEO_BASELESS)
+    assert look(poser, dict.fromkeys(REST, 0.0)) == \
+        Resolved(F, 7, pose_changed=False)
+    p = done.poses[-1][2]
+    assert p.margin < pose.MARGIN_THRESHOLD and p.arbitrated is False
+
+
+@pytest.mark.parametrize("geo, first, force, margin", [
+    (GEO_CONFIDENT, {}, True, pose.MARGIN_THRESHOLD),            # --repose
+    (GEO_CONFIDENT, {}, False, 5.0),                             # --up-margin
+    (GEO_BASELESS, {0: 0.0, 2: 0.9}, True, pose.MARGIN_THRESHOLD),
+    (GEO_BASELESS, {0: 0.2, 2: 0.1}, False, pose.MARGIN_THRESHOLD),
+])
+def test_the_arbiter_is_always_shown_all_six_tiles_in_order(geo, first, force,
+                                                            margin):
+    seen = []
+    poser, done, arb = pruned_poser(
+        backend="gemini", margin_threshold=margin,
+        ask=lambda tiles: seen.append(tiles) or 4)
+    ask = look(poser, first, geo, force)
+    assert isinstance(ask, PoseRenderTask) and not arb.calls
+    # out of order, as a sheet built by arrival would be
+    assert look(poser, dict.fromkeys(reversed(ask.candidates), 0.0)) is None
+    arb.futures[0].set_result(arb.calls[0]())
+    (tiles,) = seen
+    assert [np.asarray(im)[0, 0, 0] for im in tiles] == [0, 10, 20, 30, 40, 50]
+    poser.poll()
+    p = done.poses[-1][2]
+    assert p.up == tuple(pose.UP_CANDIDATES[4]) and p.arbitrated is True
+    assert pose.pose_is_sufficient(p.to_cache(), True, margin)
+
+
+def test_the_breaker_opening_between_the_looks_records_an_owed_answer():
+    poser, done, arb = pruned_poser(backend="gemini")
+    ask = look(poser, {}, GEO_CONFIDENT, force_escalate=True)
+    poser._tripped = True
+    assert look(poser, dict.fromkeys(ask.candidates, 0.0)) == \
+        Resolved(F, 7, pose_changed=False)
+    (_, _, p), = done.poses
+    assert p.up == (0.0, 0.0, 1.0) and p.arbitrated is False
+    assert not arb.calls and not poser._stash and poser.gate_fired_no_call == 1
+
+
+def test_up_margin_above_geometrys_lead_converges():
+    """Off now, on later: the arbiterless run marks the geometry answer as owed,
+    and the arbiter run settles it instead of re-posing it for ever."""
+    poser, done, _ = pruned_poser(margin_threshold=1.5)
+    look(poser, {}, GEO_CONFIDENT)
+    p = done.poses[-1][2]
+    assert p.arbitrated is False
+    assert pose.pose_is_sufficient(p.to_cache(), False, 1.5)
+    assert not pose.pose_is_sufficient(p.to_cache(), True, 1.5)
+
+
+def test_up_margin_does_not_move_a_pick_without_an_arbiter():
+    ups = []
+    for threshold in (0.0, 5.0):
+        poser, done, _ = pruned_poser(margin_threshold=threshold)
+        assert isinstance(look(poser, {0: 0.0, 2: 0.9}, GEO_BASELESS), Resolved)
+        ups.append((done.poses[-1][2].up, done.poses[-1][2].margin))
+    assert ups[0] == ups[1]
 
 
 def test_poll_leaves_unresolved_futures_parked():

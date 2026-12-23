@@ -313,7 +313,7 @@ def test_pose_tiles_walks_poser_embedder_poser(monkeypatch):
     rig = Rig(monkeypatch, files=1,
               routes={0: PoseRenderTask(f(0), 0),
                       (0, True): EmbedRenderTask(f(0), 0, POSE, needs_embed=True)},
-              script=[PoseTiles(f(0), 0, np.zeros(6), [[np.zeros((2, 2, 3))]]),
+              script=[PoseTiles(f(0), 0, np.zeros(6), {0: [np.zeros((2, 2, 3))]}),
                       Rendered(f(0), 0)],
               answers={0: Resolved(f(0), 0, pose_changed=True)})
     rig.run()
@@ -340,7 +340,7 @@ def test_pose_embed_times_the_poser_pull(monkeypatch):
     monkeypatch.setattr(driver, "stage", stage)
     rig = Rig(monkeypatch, files=1,
               routes={(0, True): EmbedRenderTask(f(0), 0, POSE, needs_embed=False)},
-              script=[PoseTiles(f(0), 0, np.zeros(6), [[np.zeros((2, 2, 3))]]),
+              script=[PoseTiles(f(0), 0, np.zeros(6), {0: [np.zeros((2, 2, 3))]}),
                       Rendered(f(0), 0)],
               answers={0: Resolved(f(0), 0, pose_changed=True)})
     seen = []
@@ -357,7 +357,7 @@ def test_resolved_reroutes_with_pose_changed_verbatim(monkeypatch):
     rig = Rig(monkeypatch, files=1,
               routes={(0, False): PoseRenderTask(f(0), 0),
                       (0, True): Retired(f(0), 0)},
-              script=[PoseTiles(f(0), 0, np.zeros(6), [[np.zeros((2, 2, 3))]])],
+              script=[PoseTiles(f(0), 0, np.zeros(6), {0: [np.zeros((2, 2, 3))]})],
               answers={0: Resolved(f(0), 0, pose_changed=True)})
     rig.run()
     assert rig.route_calls == [(0, False), (0, True)]
@@ -374,7 +374,7 @@ def test_resolved_reroutes_as_settled_and_the_cold_call_does_not(monkeypatch):
     rig = Rig(monkeypatch, files=1,
               routes={(0, False): PoseRenderTask(f(0), 0),
                       (0, True): Retired(f(0), 0)},
-              script=[PoseTiles(f(0), 0, np.zeros(6), [[np.zeros((2, 2, 3))]])],
+              script=[PoseTiles(f(0), 0, np.zeros(6), {0: [np.zeros((2, 2, 3))]})],
               answers={0: Resolved(f(0), 0, pose_changed=True)})
     rig.run()
     assert rig.settled_calls == [(0, False), (0, True)]
@@ -390,7 +390,7 @@ def test_route_is_told_whether_this_run_can_still_arbitrate(monkeypatch):
     rig = Rig(monkeypatch, files=1,
               routes={(0, False): PoseRenderTask(f(0), 0),
                       (0, True): Retired(f(0), 0)},
-              script=[PoseTiles(f(0), 0, np.zeros(6), [[np.zeros((2, 2, 3))]])],
+              script=[PoseTiles(f(0), 0, np.zeros(6), {0: [np.zeros((2, 2, 3))]})],
               answers={0: Resolved(f(0), 0, pose_changed=True)})
     rig.run()
     assert rig.arbiter_calls == [(0, True), (0, True)]
@@ -408,7 +408,7 @@ def test_a_parked_file_produces_no_task_until_poll_resolves_it(monkeypatch):
     rig = Rig(monkeypatch, files=1,
               routes={(0, False): PoseRenderTask(f(0), 0),
                       (0, True): Retired(f(0), 0)},
-              script=[PoseTiles(f(0), 0, np.zeros(6), [[np.zeros((2, 2, 3))]])],
+              script=[PoseTiles(f(0), 0, np.zeros(6), {0: [np.zeros((2, 2, 3))]})],
               answers={0: None}, parked=parked,
               polls=([], [Resolved(f(0), 0, pose_changed=True)]))
     # the park clears when poll yields its answer, as the real Poser's does
@@ -446,6 +446,25 @@ def test_child_failure_message_goes_straight_to_done(monkeypatch):
     rig.run()
     assert ("done.on", "Failure", 0) in rig.log
     assert rig.done.rows[0].error == "no triangles"
+    # the failed task may have been a second look, whose first look is stashed
+    assert rig.poser.dropped == [0]
+
+
+def test_a_second_look_is_sent_to_the_child_and_not_embedded_twice(monkeypatch):
+    """The Poser may answer tiles with a task instead of a pose, and geometry
+    may answer with no embed request at all."""
+    ask = PoseRenderTask(f(0), 0, candidates=(1, 3))
+    rig = Rig(monkeypatch, files=1,
+              routes={0: PoseRenderTask(f(0), 0), (0, True): Retired(f(0), 0)},
+              script=[PoseTiles(f(0), 0, np.zeros(6), {}),
+                      PoseTiles(f(0), 0, None, {1: [np.zeros((2, 2, 3))]})],
+              answers={0: Resolved(f(0), 0, pose_changed=True)})
+    embed_request = rig.poser.on_tiles
+    rig.poser.on_tiles = lambda m: embed_request(m) if m.tiles else ask
+    rig.run()
+    assert rig.tasks.sent[1] is ask
+    assert len(rig.kinds("embed_tiles")) == 1
+    assert rig.done.retired_ids == {0} and rig.done.admission.in_flight() == 0
 
 
 def test_redraw_writes_the_row_and_sends_the_task(monkeypatch):
@@ -476,7 +495,7 @@ def test_a_raising_embed_retires_the_file_and_drops_its_tiles(monkeypatch):
     it (C-R1-5): the Failure arm retires AND drops."""
     rig = Rig(monkeypatch, files=1,
               routes={0: PoseRenderTask(f(0), 0)},
-              script=[PoseTiles(f(0), 0, np.zeros(6), [[np.zeros((2, 2, 3))]])],
+              script=[PoseTiles(f(0), 0, np.zeros(6), {0: [np.zeros((2, 2, 3))]})],
               fail_tiles=(0,))
     rig.run()
     assert rig.done.rows[0].error == "CUDA out of memory"
@@ -510,7 +529,7 @@ def test_route_raising_on_the_re_route_becomes_a_row(monkeypatch):
     rig = Rig(monkeypatch, files=1,
               routes={(0, False): PoseRenderTask(f(0), 0),
                       (0, True): FileNotFoundError("gone")},
-              script=[PoseTiles(f(0), 0, np.zeros(6), [[np.zeros((2, 2, 3))]])],
+              script=[PoseTiles(f(0), 0, np.zeros(6), {0: [np.zeros((2, 2, 3))]})],
               answers={0: Resolved(f(0), 0, pose_changed=True)})
     rig.run()
     assert "gone" in rig.done.rows[0].error
@@ -533,7 +552,7 @@ def test_route_raising_on_a_polled_resolved_becomes_a_row(monkeypatch):
     rig = Rig(monkeypatch, files=1,
               routes={(0, False): PoseRenderTask(f(0), 0),
                       (0, True): FileNotFoundError("gone")},
-              script=[PoseTiles(f(0), 0, np.zeros(6), [[np.zeros((2, 2, 3))]])],
+              script=[PoseTiles(f(0), 0, np.zeros(6), {0: [np.zeros((2, 2, 3))]})],
               answers={0: None}, parked=parked)
     rig.poser.poll = poll_once
     rig.run()
@@ -678,7 +697,7 @@ def test_end_of_input_follows_quiescence(monkeypatch):
     rig = Rig(monkeypatch, files=1,
               routes={(0, False): PoseRenderTask(f(0), 0),
                       (0, True): Retired(f(0), 0)},
-              script=[PoseTiles(f(0), 0, np.zeros(6), [[np.zeros((2, 2, 3))]])],
+              script=[PoseTiles(f(0), 0, np.zeros(6), {0: [np.zeros((2, 2, 3))]})],
               answers={0: None}, parked=parked)
     rig.poser.poll = poll_once
     rig.run()
@@ -860,7 +879,7 @@ def test_the_stall_clock_ignores_a_healthy_arbiter_tail(monkeypatch):
     rig = Rig(monkeypatch, files=1,
               routes={(0, False): PoseRenderTask(f(0), 0),
                       (0, True): Retired(f(0), 0)},
-              script=[PoseTiles(f(0), 0, np.zeros(6), [[np.zeros((2, 2, 3))]])],
+              script=[PoseTiles(f(0), 0, np.zeros(6), {0: [np.zeros((2, 2, 3))]})],
               answers={0: None}, parked=parked, on_empty=on_empty)
     rig.run()
     assert ("child.kill",) not in rig.log
@@ -892,7 +911,7 @@ def test_the_stall_clock_restarts_when_the_child_owes_nothing(monkeypatch):
     rig = Rig(monkeypatch, files=1,
               routes={(0, False): PoseRenderTask(f(0), 0),
                       (0, True): EmbedRenderTask(f(0), 0, POSE, needs_embed=True)},
-              script=[PoseTiles(f(0), 0, np.zeros(6), [[np.zeros((2, 2, 3))]])],
+              script=[PoseTiles(f(0), 0, np.zeros(6), {0: [np.zeros((2, 2, 3))]})],
               answers={0: None}, parked=parked, on_empty=on_empty)
     rig.run()
     assert state["unparked_at"] > driver.STALL_S          # the tail outlasted it
@@ -917,7 +936,7 @@ def test_fail_outstanding_never_drops_a_parked_file(monkeypatch):
               routes={(0, False): PoseRenderTask(f(0), 0),
                       (0, True): Retired(f(0), 0),
                       1: PoseRenderTask(f(1), 1), 2: PoseRenderTask(f(2), 2)},
-              script=[PoseTiles(f(0), 0, np.zeros(6), [[np.zeros((2, 2, 3))]])],
+              script=[PoseTiles(f(0), 0, np.zeros(6), {0: [np.zeros((2, 2, 3))]})],
               answers={0: None}, parked=parked, on_empty=on_empty)
     rig.run()
     assert rig.poser.dropped == []                 # never, on this path

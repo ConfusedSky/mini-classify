@@ -459,6 +459,27 @@ so settling it is arguably correct, and preserving the old marker would need
 the Poser to read the store, which J6 forbids. Never quote "the marked
 population" as an exact count across runs.
 
+## 9. `pose.READABLE_POSE_VERSIONS` still reads v4 poses
+
+`POSE_CACHE_VERSION` went to 5 on 2026-12-22, when posing stopped tiling all
+six ups (`pose.TileRecipe`). Some fresh picks differ from v4's, so new entries
+have to say which ensemble wrote them. The loader still accepts v4 as answered.
+
+Dropping v4 would have cost `embed-cache512` everything §3 warns about: 3,380
+entries re-posed, 1,526 paid arbiter judgments gone, `front_view` recomputed,
+and a new embedding for every model whose up moved. v5 is no worse than v4 on
+the labels and much cheaper to compute, which is a reason to use it for new
+models and not a reason to redo old ones
+([the write-up](learnings/2026-12-22-only-tile-the-ups-that-can-win.md)).
+
+What the shim costs until then: a v4 margin was measured on the old scale (two
+azimuths, SigLIP min-maxed over six), so one `--up-margin` reads the two
+populations slightly differently. And a checkout from before the bump drops v5
+entries, so do not run one against a cache a newer one has written to.
+
+**At a rebuild:** delete 4 from `READABLE_POSE_VERSIONS`, or the constant with
+it, and `test_v4_entries_stay_answered`.
+
 ## Not on this list
 
 Things that look like rebuild debt and are not:

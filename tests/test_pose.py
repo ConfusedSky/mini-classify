@@ -655,6 +655,75 @@ def test_pose_cache_drops_stale_versions(tmp_path):
     assert set(pose.load_pose_cache(tmp_path)) == {"current"}
 
 
+@pytest.mark.parametrize("arbiter", [True, False])
+def test_v4_entries_stay_answered(tmp_path, arbiter):
+    """embed-cache512 is all v4: re-posing it because v5 landed would cost a
+    collection of renders and every paid judgment in it."""
+    v4 = {"up": [0.0, 1.0, 0.0], "confidence": 0.4, "margin": 0.2, "v": 4}
+    cache = {"judged": {**v4, "source": "geometry", "arbitrated": True,
+                        "arbiter": "gemini/x"},
+             "moved": {**v4, "source": "vlm", "arbitrated": True},
+             "clear": {**v4, "source": "siglip", "margin": 1.1}}
+    pose.save_pose_cache(tmp_path, cache)
+    got = pose.load_pose_cache(tmp_path)
+    assert got == cache
+    assert all(pose.pose_is_sufficient(e, arbiter, pose.MARGIN_THRESHOLD)
+               for e in got.values())
+
+
+# --- the tile recipe ---------------------------------------------------------
+
+def test_only_a_calibrated_tower_and_tile_size_has_a_recipe():
+    so400m = "google/siglip2-so400m-patch16-512"
+    assert pose.tile_recipe(so400m, 512)
+    assert pose.tile_recipe(so400m + "+p16-384-h1", 512) == pose.tile_recipe(so400m, 512)
+    assert pose.tile_recipe(so400m, 1024) is None
+    assert pose.tile_recipe("google/siglip2-base-patch16-256", 512) is None
+
+
+def test_the_geometry_lead_never_overstates_geometrys_own_vote():
+    """Deciding alone on a lead `combine_up` would not have given is the unsafe
+    direction."""
+    for geo in ([0.5, 0.1, 0, 0, 0, 0], [0.01, 0.004, 0, 0.002, 0, 0], [0.0] * 6):
+        geo = np.array(geo)
+        assert pose.geometry_lead(geo) == pytest.approx(
+            pose.combine_up(geo, np.zeros(6))[1])
+    geo = np.array([0.5, 0.3, 0.2, 0.2, 0.2, 0.2])         # no up scores zero
+    assert pose.geometry_lead(geo) < pose.combine_up(geo, np.zeros(6))[1]
+
+
+def test_combine_tiled_never_picks_an_up_it_has_no_tile_for():
+    geo = np.array([0.0, 0.03, 0.0, 0.029, 0.0, 0.0])      # argues for -Z, -Y
+    idx, _ = pose.combine_tiled(geo, {0: 0.0, 2: 0.0}, 0.036)
+    assert idx in (0, 2)
+
+
+def test_combine_tiled_reads_geometry_against_all_six_ups():
+    """Two bases almost as good as each other are a close call. Scaled over the
+    tiled pair alone, the better one would get a whole vote."""
+    geo = np.array([0.5, 0.0, 0.4, 0.0, 0.0, 0.0])
+    idx, margin = pose.combine_tiled(geo, {0: 0.0, 2: 0.0}, 0.036)
+    assert idx == 0
+    assert margin == pytest.approx(0.2 - pose.AXIS_PRIOR[2])
+
+
+@pytest.mark.parametrize("rare", [1, 3, 4, 5])
+def test_an_unlikely_up_needs_more_than_a_slight_lead(rare):
+    none = np.zeros(6)
+    assert pose.combine_tiled(none, {0: 0.0, rare: 0.2}, 1.0)[0] == 0
+    assert pose.combine_tiled(none, {0: 0.0, rare: 0.6}, 1.0)[0] == rare
+
+
+def test_combine_tiled_scales_siglip_by_the_range_and_not_to_a_full_vote():
+    """Two candidates a hair apart must come out unsure; min-max would hand the
+    larger one a whole vote."""
+    none = np.zeros(6)
+    idx, margin = pose.combine_tiled(none, {0: 0.0, 2: 0.0036}, 0.036)
+    assert idx == 2
+    assert margin == pytest.approx(0.1 + pose.AXIS_PRIOR[2])
+    assert pose.needs_arbiter_margin(margin)
+
+
 def test_combine_up_reports_the_winning_margin():
     geo = np.array([1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     agree = np.array([1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
@@ -1250,7 +1319,7 @@ def test_an_entry_below_the_current_version_never_reaches_from_cache(tmp_path):
     constructing."""
     pose.save_pose_cache(tmp_path, {
         "old": {"up": [0, 0, 1], "source": "geometry", "margin": 0.9,
-                "v": pose.POSE_CACHE_VERSION - 1},
+                "v": pose.READABLE_POSE_VERSIONS[0] - 1},
         "unversioned": {"up": [0, 0, 1], "source": "geometry", "margin": 0.9},
         "current": {"up": [0, 0, 1], "confidence": 0.5, "source": "geometry",
                     "margin": 0.9, "v": pose.POSE_CACHE_VERSION}})
