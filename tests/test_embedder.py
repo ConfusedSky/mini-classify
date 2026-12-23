@@ -153,7 +153,7 @@ def test_embed_tiles_at_px_resizes_and_skips_the_processor(fake):
         seen.append((pixel_values, kw)) or pixel_values.flatten(1)[:, :DIM])
     tiles = _tiles(3)
     proc.image_calls.clear()
-    out = emb.embed_tiles(EmbedTilesRequest(Path("m.stl"), 7, tiles, px=4))
+    out = _land(emb.embed_tiles(EmbedTilesRequest(Path("m.stl"), 7, tiles, px=4)))
     ((x, kw),) = seen
     # PIL's bilinear filters before it shrinks, as the processor's does. Random
     # tiles, so a swapped axis or an unfiltered resize cannot come out the same.
