@@ -86,7 +86,7 @@ hardly matter to the total, 189–190 throughout: `GEOMETRY_DECIDES` 0.5–0.9,
 labels, rescored offline.)
 
 **The second look is what keeps the rare axes.** Without it the vote gets 1 of 5
-right and 189 overall. With it, 3 of 5, the same as main, for 0.32 extra tiles
+right and 189 overall. With it, 3 of 5, the same as main, for 0.33 extra tiles
 per model on the labels. The one loss is `body-posed`, +Z to +X.
 
 **Models outside the labels, judged blind, come out even.** 78 picks moved
@@ -101,6 +101,10 @@ judgment and not ground truth. None of it is in `labels/`.
 | whole models and scenery | 5 | 11 | 1 |
 | loose parts with a usual way up (a pick's head, a foot, a shield) | 15 | 9 | |
 | no way up to defend (a horn, a fist, a sword lying flat) | | | 37 |
+
+A second agent (Claude Fable 5.2) judged 24 of the sheets, 16 of them whole
+models, before seeing these verdicts. It agreed on 23 and leaned to main on
+`Wank_Shack_LOL`.
 
 So 20 each: the gain on the labels does not repeat here. The split between the
 first two rows is within chance on both (p = 0.21 and 0.31). The five whole

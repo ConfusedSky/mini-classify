@@ -93,7 +93,8 @@ def main():
     sweep = np.array([pose.combine_up(g, s) for g, s in zip(geo, full)])
     fresh_range = float(np.median(np.ptp(small, axis=1)))
     shipped = pose.tile_recipe(args.model, 512)
-    scale = shipped.siglip_range if shipped else fresh_range
+    scale = (shipped.siglip_range if shipped and shipped.px == args.px
+             else fresh_range)
     print(f"{len(labels)} labelled models, {args.model} at {args.px} px; median "
           f"SigLIP range {fresh_range:.4f}, scoring with {scale:.4f}")
 

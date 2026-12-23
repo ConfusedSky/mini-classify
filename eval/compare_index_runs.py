@@ -51,8 +51,13 @@ def axis(entry):
     return common.AX[int(np.argmax([np.dot(entry["up"], u) for u in pose.UP_CANDIDATES]))]
 
 
+def margin(entry):
+    """0 for an entry no ensemble ever scored, which is as unsure as it gets."""
+    return entry.get("margin") or 0.0
+
+
 def gated(entry):
-    return pose.needs_arbiter_margin(entry["margin"])
+    return pose.needs_arbiter_margin(margin(entry))
 
 
 def labels():
@@ -61,7 +66,7 @@ def labels():
 
 
 def accuracy(name, run, base, known):
-    rels = [r for r in run if r in known and known[r]["set"] in POOLED]
+    rels = [r for r in run if r in base and r in known and known[r]["set"] in POOLED]
     if not rels:
         return
     right = {r: axis(run[r][0]) == known[r]["up"] for r in rels}
@@ -86,7 +91,7 @@ def compare(name, base, run, known):
     for r in moved:
         b, e = base[r][0], run[r][0]
         gold = f"  label {known[r]['up']} ({known[r]['set']})" if r in known else ""
-        print(f"    {axis(b)} {b['margin']:.2f} -> {axis(e)} {e['margin']:.2f}  {r}{gold}")
+        print(f"    {axis(b)} {margin(b):.2f} -> {axis(e)} {margin(e):.2f}  {r}{gold}")
     accuracy(name, run, base, known)
     d = [1 - (base[r][1] * run[r][1]).sum(-1) for r in both
          if r not in moved and base[r][1] is not None and run[r][1] is not None]
