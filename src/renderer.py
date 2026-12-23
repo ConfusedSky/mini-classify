@@ -8,27 +8,14 @@ Hard constraints this module is built around (CLAUDE.md):
   throws from a destructor, so teardown aborts. The child exits via
   `os._exit(0)` (render_child.py) precisely so interpreter teardown never
   reaches it. There is no `close()` here on purpose.
-* The classification views rotate **a copy of the mesh** (`mesh.rotate`),
-  never the camera — I11, resolved 2026-08-17 against the interfaces note's
-  draft rule (interfaces.md §Render child). The camera trick was built
-  first and measured non-identical: under the production config it moved up
-  to 75/255 on 54% of pixels against a 2/255 repeat floor, and with
-  post-processing off (byte-stable renders) 15 of 18 model x up cases
-  differed by up to 31/255 on ~14-20% of pixels — only the identity
-  rotation matched (`eval/views_camera_rotation.py`,
+* The classification views turn **the geometry**, never the camera (I11). The
+  ambient fill is a world-fixed environment map and this Open3D build exposes
+  no `set_indirect_light_rotation`, so carrying the rotation in the cameras
+  changes what the fill illuminates: up to 75/255 on half the pixels
+  (`eval/views_camera_rotation.py`,
   `docs/learnings/2026-08-17-camera-rotation-and-the-world-fixed-fill.md`).
-  Mechanism: the ambient fill is a **world-fixed environment map** and this
-  Open3D build exposes no `set_indirect_light_rotation`, so rotating the rig
-  instead of the geometry changes what the fill illuminates; the
-  indirect-light-off arm drops the residual to 1/255 on <=5.3% of pixels for
-  11 of 15 (the curved mesh keeps 7-18/255 on <=3.1% across bunny's four
-  side ups, silhouette resampling — counts per A-R1-2). Those pixels are what every cached embedding was computed
-  from, so the copy is what keeps the caches valid.
-* **The resident original is never mutated.** `views` copies it, rotates the
-  copy, uploads the copy under `ROTATED_NAME`, and removes it when the shot
-  is done. Residency therefore still saves the parse+load on the pose→embed
-  revisit and pays the ~275 ms upload again per visit — accepted by design
-  (data_structures.md §Renderer-child mesh residency).
+  `views` turns the uploaded geometry through its scene transform, so the
+  pose pass's upload serves both passes and the host mesh is never touched.
 * `pose_tiles` keeps the camera-carried rotation. Production
   (`render_up_candidate_grid`) has always rendered the pose tiles that way,
   the pose cache's provenance is those pixels, and `pose_tiles` reproduces
@@ -95,19 +82,10 @@ UP_TILE_ELEVATION = 20.0  # pose contact sheet: fixed, independent of --elevatio
 # three models including 32mm_Gate_L.
 UP_TILE_AZIMUTHS = 2
 
-# Scene name for the rotated copy `views` renders. One name, added and removed
-# per visit: the copy is never resident — the mesh it was rotated from is.
-ROTATED_NAME = "_rot"
-
-# Above this many vertices `views` fits its cameras to a sample: the fit
-# projects every vertex once per view, and this collection holds meshes in the
-# millions. A sample can only *miss* an extreme, which frames tighter than
-# exact rather than looser. What bounds the miss is the union `views` takes,
-# not the margin: the per-axis extremes are always kept, so what can still be
-# lost is an off-axis extremity, with a probability falling as its vertex
-# count rises, and the 5% margin covers only a miss that lands inside the
-# margin. The fixed seed is what makes it the same miss every time.
-TIGHT_FIT_VERTS = 200_000
+# Vertices per matmul in `tight_view_cams`: small enough that a chunk and its
+# projections stay in cache, and that a mesh in the tens of millions never
+# needs its projections in memory at once.
+FIT_CHUNK = 16_384
 
 # Encodings for saved renders. Written and never read back — the classifier
 # always embeds the in-memory render — so a lossy format costs only what a
@@ -137,32 +115,40 @@ def orbit_camera(center, radius, az, elev):
     return eye, up, sun / np.linalg.norm(sun)
 
 
-def tight_view_cams(verts, center, angles, fov_deg=FOV_DEG, margin=1.05):
-    """Per-view camera tuples framed to the mesh's own silhouette.
+def tight_view_cams(R, verts, center, angles, fov_deg=FOV_DEG, margin=1.05):
+    """Per-view camera tuples framed to the silhouette of the mesh R turns.
 
-    One orbit distance per (az, elev): project every vertex into that view's
-    frame and back the camera off until the widest of |x|,|y| just fits the
-    frustum. A caller that overrides `fov_deg` must shoot at that FOV too — a
-    fit computed at one FOV and shot at another is not tight, it is wrong in
+    One orbit distance per (az, elev): back the camera off until the widest of
+    |x|,|y| over every vertex just fits the frustum. `verts` and `center` are
+    the mesh as loaded, like `rotated_cams`' arguments; the cameras come back
+    in the frame R takes it to. A caller that overrides `fov_deg` must shoot at
+    that FOV too: a fit computed at one FOV and shot at another is wrong in
     whichever direction the two differ.
+
+    A vertex at (x, y) with depth z toward the camera needs a distance of
+    z + max(|x|, |y|) / t, the largest of four linear functions of the vertex.
+    So the whole fit is a maximum over four directions per view, and turning
+    those directions back by R saves turning the mesh.
 
     Pure numpy, and `verts` is an array rather than a mesh: the fit is
     geometry, not rendering, so it is testable without a GPU."""
     t = np.tan(np.radians(fov_deg / 2))
-    rel = verts - center
-    cams = []
+    turned_center = R @ center
+    directions = []
     for az, elev in angles:
-        eye0, up, _ = orbit_camera(center, 1.0, az, elev)
-        d = eye0 - center                        # unit, center -> eye
-        right = np.cross(-d, up)
+        eye, up, _ = orbit_camera(np.zeros(3), 1.0, az, elev)  # eye: unit, out
+        right = np.cross(-eye, up)
         right /= np.linalg.norm(right)
-        x, y, z = rel @ right, rel @ up, rel @ d
-        # z is depth toward the camera, so the vertex that decides the
-        # distance is the one whose half-extent plus its own depth reaches
-        # furthest — not simply the widest or the nearest.
-        dist = float(np.max(z + np.maximum(np.abs(x), np.abs(y)) / t)) * margin
-        eye, up, sun = orbit_camera(center, dist, az, elev)
-        cams.append((center, eye, up, sun))
+        directions += [eye + right / t, eye - right / t, eye + up / t, eye - up / t]
+    directions = (np.array(directions) @ R).astype(np.float32)
+    reach = np.full(len(directions), -np.inf)
+    for i in range(0, len(verts), FIT_CHUNK):
+        rel = (verts[i:i + FIT_CHUNK] - center).astype(np.float32)
+        reach = np.maximum(reach, (directions @ rel.T).max(axis=1))
+    cams = []
+    for (az, elev), dist in zip(angles, reach.reshape(-1, 4).max(axis=1) * margin):
+        eye, up, sun = orbit_camera(turned_center, float(dist), az, elev)
+        cams.append((turned_center, eye, up, sun))
     return cams
 
 
@@ -174,9 +160,8 @@ def rotated_cams(R, center, radius, angles):
     is the permuted box, so its centre is R @ center and the framing radius is
     unchanged — which is why the pose path (`_shoot_rotated`) can shoot six
     candidate ups from one upload. Exact as *framing*, not as pixels: the
-    ambient fill is
-    world-fixed, which is why the classification views rotate a copy of the
-    mesh instead (I11, module docstring)."""
+    ambient fill is world-fixed, which is why the classification views turn
+    the geometry instead (I11, module docstring)."""
     c_rot = R @ center
     cams = []
     for az, elev in angles:
@@ -200,29 +185,36 @@ def make_offscreen(size):
     return renderer
 
 
+def tensor_mesh(mesh):
+    """The mesh as float32 tensors, which is what gets uploaded. Open3D packs a
+    legacy mesh into one interleaved vertex buffer and a tensor mesh into one
+    buffer per attribute, and the second draws faster."""
+    tensor = o3d.core.Tensor.from_numpy
+    out = o3d.t.geometry.TriangleMesh(
+        tensor(np.asarray(mesh.vertices).astype(np.float32)),
+        tensor(np.asarray(mesh.triangles).astype(np.uint32)))
+    out.vertex.normals = tensor(np.asarray(mesh.vertex_normals).astype(np.float32))
+    return out
+
+
 @dataclass
 class ResidentMesh:
-    mesh: o3d.geometry.TriangleMesh  # host-side, never mutated: `views` rotates
-                                     # a copy of it (I11). Holding it is what
-                                     # saves the parse on a residency hit, and
-                                     # what `nbytes` has always accounted for
-    center: np.ndarray             # framing of the unrotated mesh, kept to avoid
-    radius: float                  # recompute — the pose tiles' framing
+    mesh: o3d.geometry.TriangleMesh  # host-side, never mutated. Holding it is
+                                     # what saves the parse on a residency hit,
+                                     # and what `nbytes` accounts for
+    center: np.ndarray             # of the mesh as loaded; both passes frame on it
+    radius: float                  # the pose tiles' orbit
     nbytes: int
     in_flight: bool                # awaiting a pose answer — exempt from eviction
-    uploaded: bool = False         # the original is in the scene. Only the pose
-                                   # path uploads it; `views` uploads a rotated
-                                   # copy instead, so an embed-only visit leaves
-                                   # this False and eviction has nothing to remove
+    uploaded: bool = False         # in the scene: from the first pass that shows
+                                   # it until `views` consumes it or eviction
 
 
 class Renderer:
-    """Owns the scene and residency (single-writer, invariant 3). The pose
-    path's geometry is added under a unique name per admitted index and
-    hidden rather than destroyed on a switch — re-show is 34 ms against
-    369 ms remove+re-add (actors_proposal.md, Loader §). The view path's
-    rotated copy is the exception: it is added and removed per visit,
-    because it is not the resident mesh (I11, module docstring)."""
+    """Owns the scene and residency (single-writer, invariant 3). Geometry is
+    added under a unique name per admitted index and hidden rather than
+    destroyed on a switch: re-showing it is about ten times cheaper than
+    uploading it again."""
 
     def __init__(self, cfg: RenderConfig):
         self.cfg = cfg
@@ -242,7 +234,7 @@ class Renderer:
     def is_resident(self, index: int) -> bool:
         """True when `views` can run without a `LoadedMesh` — the child loop
         skips `loader.get` on the pose->embed revisit, which is the residency
-        win that survived I11 (no re-parse; the rotated copy is re-uploaded)."""
+        win: no re-parse, and no second upload if the pose pass made one."""
         return self._name(index) in self.resident
 
     def release(self, index: int) -> None:
@@ -255,9 +247,7 @@ class Renderer:
 
     def _admit(self, lm: LoadedMesh | None, index: int, pin: bool) -> ResidentMesh:
         """Register `index` in the resident LRU (evicting as needed) and set
-        its pin, without touching the scene — uploading is the caller's, and
-        the two callers upload different geometry (the original for
-        `pose_tiles`, a rotated copy for `views`). `pin` sets `in_flight`
+        its pin, without uploading it (`_show` does). `pin` sets `in_flight`
         (the pose pass); `pin=False` is the consuming clear — the
         `EmbedRenderTask` that uses the mesh is one of `in_flight`'s two
         clears, `release` the other (K1)."""
@@ -290,13 +280,12 @@ class Renderer:
             self._visible = None
 
     def _show(self, lm: LoadedMesh | None, index: int, pin: bool):
-        """`_admit`, then make the mesh *as loaded* the visible geometry —
-        uploading it on the first visit — and return its framing. The pose
-        path only: the view path renders a rotated copy instead."""
+        """`_admit`, then make the mesh *as loaded* the visible geometry,
+        uploading it unless it is in the scene already, and return its framing."""
         rm = self._admit(lm, index, pin)
         name = self._name(index)
         if not rm.uploaded:
-            self._renderer.scene.add_geometry(name, rm.mesh, self._material)
+            self._renderer.scene.add_geometry(name, tensor_mesh(rm.mesh), self._material)
             rm.uploaded = True
         if self._visible != name:
             self._hide_visible()
@@ -316,10 +305,10 @@ class Renderer:
             rm = self.resident[name]
             if rm.in_flight:
                 continue
-            if rm.uploaded:                                 # nothing in the scene
-                self._renderer.scene.remove_geometry(name)  # for an embed-only
-            del self.resident[name]                         # visit. Geometry,
-                                                            # never the renderer
+            if rm.uploaded:                                 # `views` may have
+                self._renderer.scene.remove_geometry(name)  # removed it already.
+            del self.resident[name]                         # Geometry, never the
+                                                            # renderer
             total -= rm.nbytes
             if self._visible == name:
                 self._visible = None
@@ -331,7 +320,13 @@ class Renderer:
         not PIL: arrays are what cross the boundary (data_structures.md)."""
         images = []
         for center, eye, up, sun in cams:
-            self._renderer.setup_camera(FOV_DEG, center, eye, up)
+            # Open3D's default far plane is not a function of this shot: it
+            # reads the camera's previous position and the bounds of every mesh
+            # ever added, and the shadows are fitted to it. Ten orbit distances
+            # clears any mesh the camera frames; the + 1 keeps it past the near
+            # plane for a degenerate one.
+            far = 10 * float(np.linalg.norm(eye - center)) + 1
+            self._renderer.setup_camera(FOV_DEG, center, eye, up, far_clip=far)
             self._renderer.scene.scene.set_sun_light(sun, [1.0, 1.0, 1.0], SUN_INTENSITY)
             images.append(np.asarray(self._renderer.render_to_image()).copy())
         return images
@@ -361,50 +356,34 @@ class Renderer:
                 for up in pose.UP_CANDIDATES]
 
     def views(self, lm: LoadedMesh | None, index: int, up) -> list[np.ndarray]:
-        """The classification views: cfg.views azimuths per elevation, rendered
-        from a **rotated copy** of the mesh — `mesh.rotate` on a copy, never
-        the camera (I11; module docstring). The resident original is left
-        alone, so a second visit at a different up rotates from the same
-        unrotated geometry. `lm` may be None when the mesh is already resident
-        (`is_resident`) — that hit saves the parse+load, not the upload:
-        the copy is uploaded, shot, and removed each visit (~275 ms, accepted
-        by design). Consuming the mesh clears `in_flight` (K1)."""
-        rm = self._admit(lm, index, pin=False)
-        rot = o3d.geometry.TriangleMesh(rm.mesh)            # copy, then rotate
-        rot.rotate(pose.rotation_to_z_up(np.asarray(up, dtype=float)),
-                   center=(0, 0, 0))
-        bounds = rot.get_axis_aligned_bounding_box()        # framing from the
-        center = np.asarray(bounds.get_center(), dtype=float)  # rotated copy
-        verts = np.asarray(rot.vertices)
-        if len(verts) > TIGHT_FIT_VERTS:
-            # A fixed seed, not a convenience: renders are reproducible for a
-            # fixed sequence and not otherwise (CLAUDE.md, draw history), and a
-            # varying subsample would move the framing too and put a second
-            # source of drift under the same cache key.
-            keep = np.random.default_rng(0).choice(
-                len(verts), TIGHT_FIT_VERTS, replace=False)
-            # The per-axis extremes go back in because a sparse extremity can
-            # be sampled away entirely — a 40-vertex antenna on a 3M-vertex
-            # mesh is drawn at 1-in-15 — and a fit that never saw it crops it
-            # in every view, far outside what the 5% margin absorbs
-            # (adversarial review, 2026-08-31).
-            verts = verts[np.unique(np.concatenate(
-                [keep, verts.argmin(0), verts.argmax(0)]))]
+        """The classification views: cfg.views azimuths per elevation, with the
+        geometry turned to `up` by its scene transform, never the camera (I11;
+        module docstring). `lm` may be None when the mesh is already resident
+        (`is_resident`). A mesh the pose pass uploaded is shot from that
+        upload; one whose pose came from the cache is uploaded here.
+
+        Consuming the mesh clears `in_flight` (K1) and frees its scene geometry,
+        since the pipeline never visits a file again after its views. The host
+        mesh stays resident, unturned, so a further visit still works."""
+        center, _ = self._show(lm, index, pin=False)
+        name = self._name(index)
+        rm = self.resident[name]
+        R = pose.rotation_to_z_up(up)
         angles = pose.view_angles(self.cfg.views, list(self.cfg.elevations))
         # Tight per-view fit, not one orbit radius: the mesh's own silhouette
         # sets each view's distance, so an elongated model is seen close end-on
-        # and far broadside. Worth ~1.7x the pixels on the mesh after SigLIP's
-        # 512 resize against the 1.4x extent-norm orbit this replaced
-        # (LEARNINGS 2026-08-29, the renderer pilot). Every classification-view
-        # pixel changes, which is what identity.EMBED_CACHE_VERSION 2 keys.
-        cams = tight_view_cams(verts, center, angles)
-        self._hide_visible()                     # only the copy in the shot
+        # and far broadside (LEARNINGS 2026-08-29, the renderer pilot).
+        cams = tight_view_cams(R, np.asarray(rm.mesh.vertices), center, angles)
+        turn = np.eye(4)
+        turn[:3, :3] = R
         scene = self._renderer.scene
-        scene.add_geometry(ROTATED_NAME, rot, self._material)
         try:
+            scene.set_geometry_transform(name, turn)
             return self._shoot(cams)
         finally:
-            scene.remove_geometry(ROTATED_NAME)  # per visit; never resident
+            scene.remove_geometry(name)
+            rm.uploaded = False
+            self._visible = None
 
     # --- saving (the child owns writing renders — data_structures Q2) --------
 

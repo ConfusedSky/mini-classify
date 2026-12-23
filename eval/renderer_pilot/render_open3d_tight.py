@@ -12,7 +12,7 @@ sys.path.insert(0, str(REPO))
 import open3d as o3d
 from src import loader, pose
 from src.messages import RenderConfig
-from src.renderer import ROTATED_NAME, Renderer, orbit_camera
+from src.renderer import Renderer, orbit_camera
 
 HERE = Path(__file__).parent
 OUT = HERE / "renders/open3d_tight"; OUT.mkdir(parents=True, exist_ok=True)
@@ -21,6 +21,7 @@ ONLY = sys.argv[1] if len(sys.argv) > 1 else None
 if ONLY:
     S["sample"] = [m for m in S["sample"] if ONLY in m["key"]]
 FOV, MARGIN = 45.0, 1.05
+ROTATED_NAME = "_rot"
 T = np.tan(np.radians(FOV / 2))
 
 
