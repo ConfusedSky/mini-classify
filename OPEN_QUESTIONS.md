@@ -389,7 +389,9 @@ never pool `hard` into an accuracy.
   `child_failed`, which stops the walk, so one wedge at model 500 of 1000
   retires the outstanding files and quits — now in ~250 s with durable caches
   and honest `Failure` rows (so a warm rerun resumes) rather than hanging
-  forever with nothing flushed. Respawning the child instead would let the run
+  forever with nothing flushed. With `--render-children 2` or more the run goes
+  on over the remaining children, and this holds only for the last one
+  (2026-12-22). Respawning the child instead would let the run
   continue; deliberately out of scope for the hang fix.
 - **Faster failure detection: a child `Ready` handshake.** (→ #29) Considered and
   rejected as part of the hang fix (reasoning in the learnings entry): it moves

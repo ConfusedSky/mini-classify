@@ -89,6 +89,10 @@ class MpQueueTransport:
             return ForkingPickler.loads(frame)
         return None
 
+    def fileno(self) -> int:
+        """For `multiprocessing.connection.wait` over several of these."""
+        return self._q._reader.fileno()
+
     def close(self) -> None:
         self._q.cancel_join_thread()
         self._q.close()
