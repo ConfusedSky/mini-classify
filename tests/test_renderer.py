@@ -146,8 +146,8 @@ def test_pose_tiles_of_no_candidates_pins_without_uploading(rig):
     assert r.pose_tiles(lm(), 0, candidates=()) == []
     assert r.resident["m0"].in_flight and r.is_resident(0)
     assert log == [] and not r.resident["m0"].uploaded
-    r.views(None, 0, (0, 0, 1))              # the revisit still needs no mesh
-    assert ("add", "m0") not in log
+    r.views(None, 0, (0, 0, 1))              # the revisit still needs no mesh,
+    assert [e for e in log if e[0] == "add"] == [("add", "m0")]    # and uploads
 
 
 # `rotation_to_z_up`'s pin moved to tests/test_pose.py with the function

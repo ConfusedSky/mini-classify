@@ -349,8 +349,7 @@ class Renderer:
         seen from `n_az` azimuths, one upload total. Pins the mesh resident
         (`in_flight=True`): it is awaiting a pose answer, and the pose->embed
         revisit is the one revisit residency exists for. With no candidates it
-        only pins: `views` uploads its own rotated copy, so uploading the
-        original for nothing would be the whole cost.
+        only pins, and `views` makes the upload.
 
         The azimuths are `view_angles(n_az, [UP_TILE_ELEVATION])`, so a smaller
         n_az is an exact camera subset of a larger one, which is what lets

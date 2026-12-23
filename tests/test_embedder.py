@@ -752,6 +752,23 @@ def test_a_recipe_embeds_the_views_and_nothing_else(recipe):
     assert torch.allclose(again, got)
 
 
+def test_every_image_upload_is_the_pinned_one(recipe, monkeypatch):
+    """`driver.AHEAD` is worth nothing if one path copies from pageable memory:
+    that copy waits for the forward in progress."""
+    emb, _, _ = recipe
+    sent, to_device = [], src.embedder.to_device
+    monkeypatch.setattr(src.embedder, "to_device",
+                        lambda t, device: sent.append(tuple(t.shape)) or to_device(t, device))
+    native = Preprocessor(FakeImageProcessor(), "cpu")
+    native(_native(2))                                   # the table
+    native(_native(2, px=8))                             # the processor
+    emb.view_tower(list(_tiles(4)))
+    emb._eager_image_features = \
+        lambda pixel_values, interpolate_pos_encoding: pixel_values.mean((2, 3))
+    emb.embed_tiles(EmbedTilesRequest(Path("m.stl"), 0, _tiles(3), px=4))
+    assert sent == [(2, 16, 16, 3), (2, 3, 8, 8), (4, 8, 8, 3), (3, 8, 8, 3)]
+
+
 def test_a_query_tool_loads_only_the_text_space(recipe):
     """The REPL and the server hand `load_siglip` whatever run-params.json
     names, recipe included."""

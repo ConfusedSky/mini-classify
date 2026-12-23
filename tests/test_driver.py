@@ -794,6 +794,38 @@ def test_a_dead_child_still_lets_launched_tiles_record_their_pose(monkeypatch):
     assert rig.done.admission.in_flight() == 0
 
 
+def test_a_second_look_asked_of_a_dead_child_fails_its_file(monkeypatch):
+    """The first look's forward is running when the child is found dead, so the
+    file is nobody's to fail yet. Landing it asks for a second look, which puts
+    it back among what the child owes."""
+    ask = PoseRenderTask(f(0), 0, candidates=(1, 3))
+    rig = Rig(monkeypatch, files=1, exitcode=-9,
+              routes={0: PoseRenderTask(f(0), 0)},
+              script=[tiles(0)], answers={0: ask})
+    slow_gpu(rig)
+    rig.run()
+    assert ask in rig.tasks.sent
+    assert isinstance(rig.done.rows[0], Failure)
+    assert rig.done.admission.in_flight() == 0
+
+
+def test_a_file_on_its_second_look_is_owed_by_the_child(monkeypatch):
+    """A child that wedges on a second look trips the stall clock, as it would
+    on a first one."""
+    ask = PoseRenderTask(f(0), 0, candidates=(1, 3))
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(driver, "now", lambda: clock["t"])
+
+    def on_empty():
+        clock["t"] += driver.STALL_S / 2 + 1
+
+    rig = Rig(monkeypatch, files=1, routes={0: PoseRenderTask(f(0), 0)},
+              script=[tiles(0)], answers={0: ask}, on_empty=on_empty)
+    rig.run()
+    assert ("child.kill",) in rig.log
+    assert "stopped responding" in rig.done.rows[0].error
+
+
 def test_a_result_sent_just_before_the_child_died_is_read(monkeypatch):
     """The child sends and dies while the parent is between its last look at
     the pipe and its look at the exitcode."""
