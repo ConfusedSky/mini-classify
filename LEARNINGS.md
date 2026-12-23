@@ -401,9 +401,10 @@ notes at the bottom are amended in place. Open work is tracked separately in
   with a head refitted on that: every patch that shows the mesh, then blank ones
   at the positions where the tower parks global state. View forward 210 to 128 ms
   per model; **1.08x end to end over `+p16-384-h1` on `sample60`, 1.03x on
-  `lib120`** (internal NVMe, `balanced`, arbiter off). Against embed-cache512,
-  search and mixing are level with `+p16-384-h1` within noise (pilot nDCG@20
-  0.867 against 0.872). **A fixed number of blanks costs the thin models most;
+  `lib120`** (internal NVMe, `balanced`, arbiter off), but slower than it with
+  `--compile` under about 130 to 190 new models, for a longer compile. Against
+  embed-cache512, search and mixing are level with `+p16-384-h1` within noise
+  (pilot nDCG@20 0.867 against 0.872). **A fixed number of blanks costs the thin models most;
   a floor on the patches kept in all gives it back.**
 
 ## Evergreen notes

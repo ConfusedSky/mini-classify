@@ -15,7 +15,12 @@ old needs re-embedding.
 
 **It takes the view forward from 210 to 128 ms per model, which is 1.08x end to
 end on `sample60` over `p16-384-h1` and 1.26x over main. Search and mixing are
-level with `p16-384-h1` within noise.**
+level with `p16-384-h1` within noise.** With `--compile`, the compile takes about
+9 s longer, so runs under about 130 to 190 new models end up slower than with
+`p16-384-h1`.
+
+The at-risk, pale-mesh, longer-list and forward-timing scripts were one-offs and
+are not in the repo; their numbers are only here.
 
 ## What is kept
 
@@ -85,8 +90,9 @@ The cached vectors score 0.881 on the pilot and 0.4950 on file names. All three
 changes sit inside the ±0.01 noise band and the two label sets point opposite
 ways, so there is no effect found. The pilot intervals barely reach zero, though,
 and twelve queries cannot rule out a loss of 0.01. On Thingiverse, 150 of 2,977
-models replaced: file-name nDCG -0.0020 [-0.0056, +0.0014] against that cache
-(`p16-384-h1`: -0.0014).
+models replaced: file-name nDCG 0.5112 against `p16-384-h1`'s 0.5118, change
+-0.0006 [-0.0017, +0.0001]. The front view is as cached for 59% of those 150,
+against 64% with `p16-384-h1` and 85% for a re-embed that changes nothing.
 
 **Mixed half old, half new.** Level with `p16-384-h1`:
 
@@ -105,12 +111,13 @@ models hold, as a ratio to the control's. The change is paired over new models:
 |---|---|---|---|---|
 | library, 501 of 3,071 | old models | 0.997 | 0.996 | -0.001 [-0.020, +0.019] |
 | | new models | 1.115 | 1.107 | -0.008 [-0.043, +0.027] |
-| Thingiverse, 150 of 2,977 | old models | 0.870 | 0.853 | -0.017 [-0.047, +0.015] |
-| | new models | 1.000 | 1.018 | +0.018 [-0.098, +0.133] |
+| Thingiverse, 150 of 2,977 | old models | 0.870 | 0.853 | -0.017 [-0.047, +0.014] |
+| | new models | 1.000 | 1.018 | +0.018 [-0.103, +0.133] |
 
 On Thingiverse new models are already too rare among old ones' neighbours with
 `p16-384-h1`. This recipe leans the same way a little further. With every old
-model asked instead of 1,500 the change is -0.024 [-0.051, +0.003].
+model asked instead of 1,500 the change is -0.024 [-0.051, +0.003] (a one-off script;
+`crowding` asks 1,500).
 
 ## The models most at risk
 
@@ -151,7 +158,8 @@ NVMe, B. Seconds per model after the first 8 files:
 View preprocessing plus forward, per model: 452, 210 and 128 ms on `sample60`;
 494, 219 and 135 on `lib120`. Pose embedding, 690 to 770 ms, is untouched and
 hides part of it: on `lib120` it came out 19 ms slower in the last arm by chance,
-a quarter of the 84 ms saved.
+a quarter of the 84 ms saved. Rounds of one arm differ by up to 4%, so a single
+round's 1.03x is no effect found by itself; the stage time is the evidence there.
 
 **With `--compile`**, which `embed-cache512` is built with, 1 round, B:
 
@@ -170,7 +178,10 @@ at 64 blanks.
 **Up picks.** Eager, they agree with main on 60 of 60 in both rounds and on 109
 of 110 (`p16-384-h1`: 110). Compiled, 60 of 60 and 107 of 110 (109). The recipe
 does not touch pose tiles: in one eager round every pose margin equals
-`p16-384-h1`'s to the last digit. In the others the margins move by up to 0.22,
-and so do one recipe's own margins between two of its runs, with 1 to 2 of 110
-picks flipping. The likely cause is draw order: faster views change which frame
-the child draws next, and Filament's pixels depend on that.
+`p16-384-h1`'s to the last digit. In the others the margins move by up to 0.22.
+One recipe's own margins do that too: by up to 0.15 (`p16-384-h1`) and 0.20
+between the two eager `sample60` rounds, with no pick flipped, and between the
+eager and the compiled `lib120` run by up to 0.23 and 0.17, with 1 and 2 of 110
+flipped. Compiling alone is not the cause, since main moves by 0.02 at most
+there. The likely one is draw order: faster views change which frame the child
+draws next, and Filament's pixels depend on that. No run logged the order.

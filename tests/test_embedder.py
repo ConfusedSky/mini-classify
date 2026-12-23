@@ -775,6 +775,17 @@ def test_what_counts_as_blank(sparse):
         assert sparse(5).tokens([image])[1][0].nonzero().flatten().tolist() == [9]
 
 
+def test_compile_covers_every_length_with_one_dynamic_encoder(sparse, monkeypatch):
+    """Static shapes would compile again for each model's own length."""
+    calls = []
+    monkeypatch.setattr(torch, "compile", lambda m, **k: calls.append((m, k)) or m)
+    tower = sparse()
+    encoder = tower.model.encoder
+    src.embedder.VisionTower("tiny", "cpu", compile_forward=True,
+                             order=torch.arange(64), blanks=5)
+    assert calls == [(encoder, {"dynamic": True})]
+
+
 def _save_recipe(monkeypatch, tmp_path, order=None, **meta):
     from safetensors.torch import save_file
     tensors = {"m": torch.zeros(16), "s": torch.ones(16), "b": torch.zeros(16),
