@@ -34,7 +34,7 @@ import numpy as np
 import torch
 
 from src.instrument import stage
-from src import pose
+from src import pose, trt_engine
 # The one copy, kept in `identity` because it is part of every embedding key
 # and `cachedir.add_cache_args` declares `--model` with it — reading it there
 # must not cost a torch import (D-R1-1, amended 2026-08-18). Re-exported here
@@ -123,14 +123,23 @@ class VisionTower:
     the head needs a refit under a new name."""
 
     def __init__(self, checkpoint, device, compile_forward=False):
+        self.device, self.dtype = device, _dtype(device)
+        self._open(checkpoint, compile_forward)
+
+    def _open(self, checkpoint, compile_forward):
+        """Set `size`, and `forward`: normalised pixels to pooled output."""
+        model = self._load(checkpoint)
+        self.size = model.config.image_size
+        if compile_forward:
+            model = torch.compile(model)
+        self.forward = lambda pixels: model(pixel_values=pixels).pooler_output
+
+    def _load(self, checkpoint):
         from transformers import SiglipVisionModel
 
-        self.device, self.dtype = device, _dtype(device)
-        model = _local_first(lambda local_only: SiglipVisionModel.from_pretrained(
-            checkpoint, dtype=self.dtype, local_files_only=local_only))
-        self.size = model.config.image_size
-        model = model.to(device).eval()
-        self.model = torch.compile(model) if compile_forward else model
+        return _local_first(lambda local_only: SiglipVisionModel.from_pretrained(
+            checkpoint, dtype=self.dtype, local_files_only=local_only)
+        ).to(self.device).eval()
 
     @torch.no_grad()
     def pooled(self, images: Sequence[np.ndarray]) -> torch.Tensor:
@@ -142,7 +151,7 @@ class VisionTower:
             x = torch.nn.functional.interpolate(
                 x, (self.size, self.size), mode="bilinear", antialias=True)
         pixels = (x / 127.5 - 1).to(self.dtype)
-        return self.model(pixel_values=pixels).pooler_output.float()
+        return self.forward(pixels).float()
 
 
 # `<recipe>.safetensors` per `identity.VIEW_RECIPES` entry, written by
@@ -158,7 +167,10 @@ class ViewTower(VisionTower):
 
     A residual, because the two checkpoints already nearly agree and the head
     only has to learn the correction. Called like `Embedder.embed_images`, and
-    returns the same thing."""
+    returns the same thing.
+
+    On a GPU the tower is a TensorRT engine when that is installed
+    (`trt_engine`), and torch otherwise. Both write under one cache key."""
 
     def __init__(self, model_name, device, compile_forward=False, render_size=None):
         from safetensors import safe_open
@@ -180,6 +192,20 @@ class ViewTower(VisionTower):
             raise ValueError(f"--model {model_name}: recipe {recipe!r} was fitted "
                              f"at --render-size {meta['render_size']}, not {render_size}")
         super().__init__(meta["tower"], device, compile_forward)
+
+    def _open(self, checkpoint, compile_forward):
+        engine = None
+        if self.device.startswith("cuda") and not compile_forward:
+            from transformers import AutoConfig
+
+            config = _local_first(lambda local_only: AutoConfig.from_pretrained(
+                checkpoint, local_files_only=local_only))
+            engine = trt_engine.engine_for(checkpoint, config._commit_hash,
+                                           lambda: self._load(checkpoint))
+        if engine is None:
+            super()._open(checkpoint, compile_forward)
+        else:
+            self.size, self.forward = engine.size, engine
 
     def __call__(self, images, batch=0) -> torch.Tensor:
         batch = batch or len(images)
