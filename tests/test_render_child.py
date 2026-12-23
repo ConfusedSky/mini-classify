@@ -243,10 +243,10 @@ def looks(monkeypatch, tasks, geo, recipe=RECIPE):
 
 
 @pytest.mark.parametrize("geo, ups", [
-    ([0.5, 0.01, 0, 0, 0, 0], []),                   # decisive: no tiles at all
+    ([0.50, 0.10, 0, 0, 0, 0], []),                  # decisive: no tiles at all
     ([0.50, 0.20, 0, 0, 0, 0], [0, 2]),              # ahead, but not decisive
-    ([0.001, 0, 0, 0, 0, 0], [0, 2]),                # no base: +Z and +Y
-    ([0.30, 0.31, 0, 0.29, 0, 0], [0, 1, 2, 3]),     # plus what geometry argues
+    ([0.001, 0.0009, 0, 0, 0, 0], [0, 2]),           # no base: +Z and +Y
+    ([0.30, 0.31, 0, 0.20, 0, 0], [0, 1, 2, 3]),     # plus what geometry argues
 ])
 def test_a_first_look_renders_only_the_ups_that_can_win(monkeypatch, trap_exit,
                                                         geo, ups):

@@ -324,6 +324,14 @@ def test_decisive_geometry_resolves_with_no_tiles_and_stays_answered():
     assert pose.pose_is_sufficient(p.to_cache(), True, pose.MARGIN_THRESHOLD)
 
 
+def test_geometry_alone_reports_a_margin_its_base_evidence_supports():
+    poser, done, _ = pruned_poser()
+    geo = np.array([0.018, 0.001, 0.0, 0.0, 0.0, 0.0])   # best just under the floor
+    look(poser, {}, geo)
+    assert done.poses[-1][2].margin == pytest.approx(
+        pose.combine_up(geo, np.zeros(6))[1], abs=1e-3)
+
+
 def test_a_clear_first_look_resolves():
     poser, done, _ = pruned_poser()
     assert look(poser, {0: 0.0, 2: 0.9}, GEO_BASELESS) == \
