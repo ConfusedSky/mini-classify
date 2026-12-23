@@ -26,18 +26,27 @@ Tower only, 8 views, runs interleaved, median ms:
 
 16 views: 1.42x over torch (`performance`).
 
-**End to end it is worth 1.27x where the 4060 is what the run waits for, and
+**End to end it is worth 1.25x where the 4060 is what the run waits for, and
 little where it is not.** Seconds per model after the first 8 files, #38 with
 and without the engine:
 
 | on top of | sample | profile | torch | engine | gain |
 |---|---|---|---|---|---|
-| **PRs #34 to #38 and #40, `--compile`, 2 rounds** | `lib120` | `balanced` | 0.312, 0.313 | 0.249, 0.244 | **1.27x** |
+| **PRs #34 to #38 and #40, `--compile`, 4 rounds in 2 jobs** | `lib120` | `balanced` | 0.312, 0.313, 0.290, 0.306 | 0.249, 0.244, 0.242, 0.243 | **1.25x** |
 | #38 alone, `--compile`, 1 round | `lib120` | `balanced` | 1.267 | 1.221 | 1.04x |
 | #38 alone, 1 round | `lib120` | `balanced` | 1.347 | 1.318 | 1.02x |
 | #38 alone, 1 round each | `sample60` | `performance`, `balanced` | 1.181, 1.287 | 1.149, 1.187 | 1.03x, 1.08x |
 | #38 and #35, 1 round | `lib120` | `balanced` | 1.066 | 1.022 | 1.04x |
 | #38 and #35, 1 round | `sample60` | `balanced` | 0.895 | 0.867 | 1.03x |
+
+The first row's jobs gave 1.27x and 1.23x; the second ran the engine on torch's
+CUDA stream, as it ships, the first on its own.
+
+`perf/drop-blank-patches` (#42) shortens the same forward and wins here once it
+is warm: 0.218 to 0.232 on the same PRs, sample and profile, in separate jobs
+(`r2-c1`, `r2-c2`, `r2-n1`, `r2-n2`), and it needs no extra packages. The engine
+is ahead over a short `--compile` run, 0.26 against 0.34 to 0.35 with the start
+included, because it has nothing to compile once the engine is built.
 
 Alone, the pose tiles hold the parent for 700 ms a model and hide most of the
 saving, and part of the rest becomes waiting for the render child. With the
@@ -48,7 +57,7 @@ same. `--compile` is what embed-cache512 records, so the first two rows are what
 a run on it gets.
 
 Poses and top-1 categories, engine against torch: 110 and 109 of 110 on the
-first row in both rounds, 108 and 107 on the second, 60 and 60 of 60 on
+first row in all four rounds, 108 and 107 on the second, 60 and 60 of 60 on
 `sample60`. Pose tiles never see the engine; a pose that moves has moved with the
 draw order.
 
@@ -62,8 +71,8 @@ TensorRT version, the checkpoint's commit or `trt_engine.BUILD` changes. The old
 file is deleted, so two environments with different TensorRT versions that take
 turns on one machine rebuild at every turn.
 
-The first run gets that back after about **400 models** where the engine saves
-67 ms a model (the first row above), and after about 600 at the 46 ms of the
+The first run gets that back after about **450 models** where the engine saves
+about 61 ms a model (the first row above), and after about 600 at the 46 ms of the
 second. Smaller libraries gain on the next run.
 
 VRAM beside the 512 px text and pose tower, 8 views and 12 tiles: 3,828 MiB

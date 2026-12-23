@@ -399,8 +399,9 @@ notes at the bottom are amended in place. Open work is tracked separately in
 - [The view tower in TensorRT](docs/learnings/2026-12-22-the-view-tower-in-tensorrt.md)
   — the 384 px view tower as an optional fp16 engine: **1.47x on the forward over
   torch, 1.5x over `torch.compile`**. End to end on `lib120` (local NVMe,
-  `balanced`, `--compile`) **1.27x on top of PRs #34 to #38 and #40, 1.04x on #38
-  alone**, where the 4060 is not what the run waits for. Over 1,002
+  `balanced`, `--compile`) **1.25x on top of PRs #34 to #38 and #40, 1.04x on #38
+  alone**, where the 4060 is not what the run waits for. Dropping blank patches
+  (#42) gains more on the same PRs, without the 6.3 GB. Over 1,002
   embed-cache512 models its vectors move as far as another draw order moves them,
   in one direction; a plain rerun does not move torch's at all. File-name nDCG@20
   falls 0.0017, 95% CI [-0.0039, +0.0003]. The
