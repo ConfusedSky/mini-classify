@@ -341,6 +341,10 @@ def main():
                         help="images per SigLIP call (0 = the whole view list at once). "
                              "Raise to keep the GPU busier on long lists; lower if "
                              "SigLIP has to share the card")
+    parser.add_argument("--render-children", type=int, default=1, metavar="N",
+                        help="render processes. More than one pays only when the "
+                             "4060 waits for renders (a high results-wait under "
+                             "--instrument)")
     parser.add_argument("--prefetch", type=int, default=2,
                         help="accepted and inert in v1: the render child loads each mesh "
                              "inline, and this becomes its loader_worker_count when the "
@@ -388,6 +392,8 @@ def main():
                              f"`profile_dir()` before main() starts; declared here so it "
                              f"shows in --help")
     args = apply_run_params(parser)
+    if args.render_children < 1:
+        parser.error("--render-children must be at least 1")
     if not args.input:
         sys.exit("no input given, and no directory recorded in "
                  f"{Path(args.cache_dir or '.') / RUN_PARAMS_FILE}")
@@ -427,6 +433,7 @@ def main():
     from src.embedder import Embedder
     from src.messages import CacheContext, Failure, RenderConfig
     from src.poser import Poser, VlmConfig
+    from src.render_pool import RenderPool
 
     if args.repose and args.up_axis in pose.FORCED_UPS:
         # `route` never opens the pose store under a forced axis — it builds
@@ -504,7 +511,8 @@ def main():
     # parent never blocks on a send, and admission is the only forward
     # pressure. Constructed by the driver, not here — the wiring IS the
     # invariant, and a test pins it there (F-3)
-    tasks, results = driver.make_transports()
+    pool = RenderPool(args.render_children) if args.render_children > 1 else None
+    tasks, results = (pool, pool) if pool else driver.make_transports()
     # ONE Admission per run (P2) — `admitted` is the driver's field, `retired`
     # is Done's, and the driver takes this very object back off Done rather
     # than being handed a second one.
@@ -524,7 +532,7 @@ def main():
                             # after the CLI reads it (review, 2026-08-20)
                             sheet_path=(lambda f: rdir / f"{render_key(f, root)}_pose.png")
                                        if rdir else None))
-    child = driver.spawn_render_child(tasks, results, RenderConfig(
+    render_config = RenderConfig(
         render_size=args.render_size, views=args.views,
         elevations=tuple(args.elevations), save_renders_dir=rdir,
         render_format=args.render_format, budget_bytes=RESIDENT_BUDGET_BYTES,
@@ -532,7 +540,9 @@ def main():
         # the child times its own stages under --instrument and ships the
         # totals back on EndOfInput (F-7); without this the flag reports only
         # what the parent does, which since the refactor is mostly waiting
-        instrument_path=args.instrument))
+        instrument_path=args.instrument)
+    child = (pool.spawn(render_config) if pool
+             else driver.spawn_render_child(tasks, results, render_config))
     # The manifest goes here: after everything that can die pre-flight — the
     # model load and the child spawn included — and before the first entry can
     # land. Both neighbouring placements have been wrong in production, on the
@@ -584,7 +594,8 @@ def main():
         walker=tqdm(files, desc="classifying"), ctx=ctx,
         tasks=tasks, results=results, child=child, poser=poser,
         embedder=embedder, done=done, arbiter=arbiter,
-        skip_embed=args.skip_embed))
+        skip_embed=args.skip_embed,
+        window=pool.window if pool else driver.WINDOW))
     errors = sum(1 for r in done.rows.values() if isinstance(r, Failure))
     print(f"wrote {args.out} ({len(done.rows)} rows"
           + (f", {errors} of them render errors" if errors else "") + ")")

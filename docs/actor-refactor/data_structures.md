@@ -23,7 +23,8 @@ Settled while designing these (each with the measurement that settled it):
   then thread anything else. Nine threads buy work the card cannot absorb: the
   4060 is ~94% busy behind one child and thermally clamped above that, and the
   GIL spike showed the Python-level stages cannot overlap a render in-process
-  anyway.
+  anyway. (Still the default. `--render-children N` runs several since
+  2026-12-22, for when the 4060 is no longer the limit.)
 * **The Embedder stays in the parent.** A process boundary buys escape from a
   GIL-holder, and the renderer was the GIL-holder (85–92% held during
   `render_to_image`). Torch releases the GIL during SigLIP's forward, so

@@ -8,7 +8,8 @@ with SigLIP (RTX 4060), score against category text embeddings.
 **The shape of the code** (the actor refactor, merged 2026-08-18): a
 self-contained `src/` package holds the pipeline — a sequential driver in the
 parent that owns admission and drains results, one spawned render child doing
-all Open3D work, and SigLIP in the parent. `classify_stls.py` is the CLI entry
+all Open3D work (`--render-children N` runs several, behind
+`src/render_pool.py`), and SigLIP in the parent. `classify_stls.py` is the CLI entry
 and **nothing imports it**; the other top-level files are tools
 (`test_categories.py` is the REPL, plus `cluster_models.py`,
 `migrate_cache_keys.py`, `migrate_pose_mtimes.py`, `unpack_models.py`). Start from

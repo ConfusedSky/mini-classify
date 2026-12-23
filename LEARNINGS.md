@@ -393,6 +393,12 @@ notes at the bottom are amended in place. Open work is tracked separately in
   cost, and why a child that stops mid-message used to hang the parent. `Done`
   scores in fp32 on the CPU, `--instrument` gained
   `gpu-wait`, and `pose-embed` no longer includes the forward.
+- [Several render children](docs/learnings/2026-12-23-several-render-children.md)
+  — scratch caches, 110 local models on NVMe, arbiter off. `--render-children 2`
+  is **1.26x behind a fast parent and nothing while the 4060 is the limit**, so one
+  child stays the default; a third is inside the spread, and so is a deeper window.
+  Two glibc settings take about 10% off the children and change no pixel. What a
+  killed, wedged or interrupted child costs, and the memory each one takes.
 
 ## Evergreen notes
 

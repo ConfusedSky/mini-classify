@@ -63,6 +63,7 @@ from src.cache_checker import route
 from src.messages import (
     CachedHit,
     CacheContext,
+    ChildLost,
     ChildStages,
     EmbedRenderTask,
     EmbedViews,
@@ -179,7 +180,9 @@ class DriverConfig:
 
     `child` is the already-spawned render child (`spawn_render_child` below):
     the driver needs only `exitcode`, `kill()` and `join()` from it, which is
-    what lets a fake stand in for the whole process in tests."""
+    what lets a fake stand in for the whole process in tests, and a
+    `render_pool.RenderPool` stand in for `tasks`, `results` and `child` at
+    once."""
     walker: Iterable[Path]
     ctx: CacheContext
     tasks: Transport
@@ -370,6 +373,11 @@ def run(cfg: DriverConfig) -> None:
                 break
             block = False
             drv.last_progress = now()
+            if isinstance(m, ChildLost):            # one of several, and the
+                if not stopping.is_set():           # run goes on without it.
+                    for index, f in m.files:        # Same guard as below
+                        done.on(Failure(f, index, f"render child {m.why}"))
+                continue
             try:
                 match m:
                     case PoseTiles():
@@ -524,7 +532,8 @@ def run(cfg: DriverConfig) -> None:
                 _abort(cfg)
                 return
             tasks.send(EndOfInput())      # every Release precedes it (FIFO)
-            _collect_child_stages(results)   # its reply, under --instrument
+            _collect_child_stages(results, len(_processes(child)))  # its reply,
+                                          # under --instrument
             _join_child(child, tasks)     # TIMED, like every other join (F-8)
         finally:
             done.flush()                  # main thread, both paths — and in a
@@ -538,6 +547,12 @@ def run(cfg: DriverConfig) -> None:
         # exitcode only says HOW the child ended; on the dead-child path this
         # line plus the truncated CSV IS the crash report — the lost work is
         # already Failure rows from drain's check.
+
+
+def _processes(child) -> list:
+    """What is behind the `child` seam: the one process, or those a
+    `RenderPool` has left."""
+    return list(child.procs.values()) if hasattr(child, "procs") else [child]
 
 
 def _abandon(child, tasks: Transport) -> None:
@@ -562,7 +577,7 @@ def _abandon(child, tasks: Transport) -> None:
     turn giving up on a wedge into an exception on the way out."""
     try:
         from multiprocessing import process as _mp_process
-        _mp_process._children.discard(child)
+        _mp_process._children.difference_update(_processes(child))
     except Exception:
         pass
     try:
@@ -599,8 +614,8 @@ def _join_child(child, tasks: Transport) -> None:
               f"and the run's caches are written below", file=sys.stderr)
 
 
-def _collect_child_stages(results: Transport) -> None:
-    """Fold the render child's stage totals into this process's instrument
+def _collect_child_stages(results: Transport, children: int) -> None:
+    """Fold each render child's stage totals into this process's instrument
     (F-7). A no-op unless `--instrument` is on — the child sends nothing then,
     and waiting for a message that will never come would cost every run
     STAGES_S of silence.
@@ -612,11 +627,11 @@ def _collect_child_stages(results: Transport) -> None:
     if not instrument.enabled():
         return
     deadline = now() + STAGES_S
-    while now() < deadline:
+    while children and now() < deadline:
         m = results.recv(SHORT)
         if isinstance(m, ChildStages):
             instrument.merge(m.rows)
-            return
+            children -= 1
 
 
 def _abort(cfg: DriverConfig) -> None:
