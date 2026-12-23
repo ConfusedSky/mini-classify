@@ -85,6 +85,11 @@ hardly matter to the total, 189–190 throughout: `GEOMETRY_DECIDES` 0.5–0.9,
 `GEOMETRY_ARGUES` 0.3–0.7, the range × 0.6–1.6. (Tile embeddings of the 201
 labels, rescored offline.)
 
+**A fresh render shrinks it.** `eval/pose_recipe.py` drew the 201 labels again,
+one run: main's sweep scores 187 and the recipe 190 (+6 −3), or 186 without the
+prior. Main's own score moves by two models between draws, so the gain on the
+labels is 3 to 5. The constants are as flat on this draw, 189–191 throughout.
+
 **The second look is what keeps the rare axes.** Without it the vote gets 1 of 5
 right and 189 overall. With it, 3 of 5, the same as main, for 0.33 extra tiles
 per model on the labels. The one loss is `body-posed`, +Z to +X.

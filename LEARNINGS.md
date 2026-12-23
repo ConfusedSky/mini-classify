@@ -388,7 +388,8 @@ notes at the bottom are amended in place. Open work is tracked separately in
   on lib120**: geometry decides alone when it leads clearly, otherwise +Z, +Y
   and what geometry argues for get one tile at 384 px, and the rest only when
   that vote is unsure. 190/201 on the poolable labels against main's 185
-  (+6 −1, p = 0.13, constants chosen on the same rows), rare axes 3/5 on both.
+  (+6 −1, p = 0.13, constants chosen on the same rows; 190 against 187 on a
+  second draw of the renders), rare axes 3/5 on both.
   **Off the labels it is a tie**: a blind look at 78 moved picks went 20–20,
   with 37 parts that have no upright. nDCG@20 unchanged.
   Fewer models fall under the gate (17 against 37), but 6 wrong picks sit above
