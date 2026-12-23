@@ -254,8 +254,10 @@ never pool `hard` into an accuracy.
   `UP_TILE_AZIMUTHS` to 2 flips zero ensemble picks on all 49 labels and costs
   one extra escalation (8 → 9 of 49), for half of `pose-embed` — see the
   ready-to-do entry. n_az=1 breaks three models and doubles the calls — under
-  the min-max vote over all six ups. The pruned vote uses one azimuth and does
-  not. The backbone half of this question stays open.
+  the min-max vote over all six ups. The pruned vote uses one azimuth and still
+  scores above the sweep on the 201 poolable labels, but one of those three,
+  `32mm_Gate_L`, is still wrong and now sits above the gate. The backbone half
+  of this question stays open.
 - **What should the margin gate be under the pruned vote?** `MARGIN_THRESHOLD`
   was tuned on the six-way vote. The pruned vote is right more often but surer
   of itself: on the 201 poolable labels 17 models fall under 0.45 against 37 on

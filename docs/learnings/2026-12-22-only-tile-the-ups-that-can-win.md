@@ -47,6 +47,9 @@ between rounds.
 | the 219 labelled files | 219 | 1.640 (one run) | 1.035 (one run) | 1.58× |
 | the renderer pilot's files | 279 | 1.498 (one run) | 0.914 (one run) | 1.64× |
 
+The last two rows are one run a side, taken at different times and not
+alternated. They agree with the first two and prove little alone.
+
 ms/model on sample60, first round of each:
 
 | stage | main | this |
@@ -121,6 +124,12 @@ which the prototype moved to -Y, keeps main's pick.
 
 **It is surer of itself, for better and worse.** Fewer models fall under the
 gate, and two more wrong picks sit above it, where an arbiter never sees them.
+One is `32mm_Gate_L` (gold +Y), the model whose
+[escalation was the point of the ensemble](2026-08-13-roundtrip-tiles-and-the-full-label-set.md).
+Both checkouts answer +Z: main at a margin of 0.06, this at 0.51. The same vote
+over two azimuths read at 512 px gives 0.35, so part of that confidence comes
+from looking once and small. `--up-margin` 0.6 sends it back to the arbiter.
+
 Replaying gemini-3.5-flash's recorded sheet answers over the poses the CLI
 stored, with no new call made:
 

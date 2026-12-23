@@ -698,6 +698,22 @@ def test_combine_tiled_never_picks_an_up_it_has_no_tile_for():
     assert idx in (0, 2)
 
 
+def test_combine_tiled_reads_geometry_against_all_six_ups():
+    """Two bases almost as good as each other are a close call. Scaled over the
+    tiled pair alone, the better one would get a whole vote."""
+    geo = np.array([0.5, 0.0, 0.4, 0.0, 0.0, 0.0])
+    idx, margin = pose.combine_tiled(geo, {0: 0.0, 2: 0.0}, 0.036)
+    assert idx == 0
+    assert margin == pytest.approx(0.2 - pose.AXIS_PRIOR[2])
+
+
+@pytest.mark.parametrize("rare", [1, 3, 4, 5])
+def test_an_unlikely_up_needs_more_than_a_slight_lead(rare):
+    none = np.zeros(6)
+    assert pose.combine_tiled(none, {0: 0.0, rare: 0.2}, 1.0)[0] == 0
+    assert pose.combine_tiled(none, {0: 0.0, rare: 0.6}, 1.0)[0] == rare
+
+
 def test_combine_tiled_scales_siglip_by_the_range_and_not_to_a_full_vote():
     """Two candidates a hair apart must come out unsure; min-max would hand the
     larger one a whole vote."""

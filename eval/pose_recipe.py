@@ -7,10 +7,11 @@
 Renders the full tile grid once per labelled model, embeds it both ways (the
 six-way sweep through the processor, one azimuth resized to `--px`), caches the
 embeddings under eval/out, and scores the vote `Poser._decide` takes against the
-six-way sweep. Prints the median SigLIP range, which is what
-`TileRecipe.siglip_range` holds, then moves each constant in turn: a recipe
-worth trusting is flat around the shipped value, because every constant here is
-fitted on the rows it is scored on.
+six-way sweep. Prints the median SigLIP range, the figure a new recipe's
+`TileRecipe.siglip_range` is taken from; it moves by a few percent with the
+sample and the render, so the shipped one will not reprint exactly. Then moves
+each constant in turn: a recipe worth trusting is flat around the shipped value,
+because every constant here is fitted on the rows it is scored on.
 
 `--answers` replays an arbiter's recorded sheet answers (`gemini_vlm.py`'s
 output) for whatever falls under the gate. It never makes a call.

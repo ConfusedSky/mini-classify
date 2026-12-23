@@ -36,6 +36,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from PIL import Image
 
 import src.embedder
 from src import pose
@@ -145,13 +146,19 @@ def test_embed_tiles_at_px_resizes_and_skips_the_processor(fake):
     seen = []
     emb._eager_image_features = lambda pixel_values, **kw: (
         seen.append((pixel_values, kw)) or pixel_values.flatten(1)[:, :DIM])
-    white = np.full((3, 8, 8, 3), 255, np.uint8)
+    tiles = _tiles(3)
     proc.image_calls.clear()
-    out = emb.embed_tiles(EmbedTilesRequest(Path("m.stl"), 7, white, px=4))
+    out = emb.embed_tiles(EmbedTilesRequest(Path("m.stl"), 7, tiles, px=4))
     ((x, kw),) = seen
-    assert x.shape == (3, 3, 4, 4) and torch.all(x == 1.0)    # [-1, 1], CHW
+    # PIL's bilinear filters before it shrinks, as the processor's does. Random
+    # tiles, so a swapped axis or an unfiltered resize cannot come out the same.
+    small = np.stack([np.asarray(Image.fromarray(t).resize((4, 4), Image.BILINEAR))
+                      for t in tiles])
+    want = torch.from_numpy(small / 127.5 - 1).permute(0, 3, 1, 2).float()
+    assert torch.allclose(x.float(), want, atol=0.02)         # [-1, 1], CHW
     assert kw == {"interpolate_pos_encoding": True}
     assert out.embeds.shape == (3, DIM) and not proc.image_calls
+    assert torch.allclose(out.embeds.float().norm(dim=-1), torch.ones(3), atol=5e-3)
 
 
 def test_embed_views_contract(fake):

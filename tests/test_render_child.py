@@ -244,6 +244,7 @@ def looks(monkeypatch, tasks, geo, recipe=RECIPE):
 
 @pytest.mark.parametrize("geo, ups", [
     ([0.5, 0.01, 0, 0, 0, 0], []),                   # decisive: no tiles at all
+    ([0.50, 0.20, 0, 0, 0, 0], [0, 2]),              # ahead, but not decisive
     ([0.001, 0, 0, 0, 0, 0], [0, 2]),                # no base: +Z and +Y
     ([0.30, 0.31, 0, 0.29, 0, 0], [0, 1, 2, 3]),     # plus what geometry argues
 ])
@@ -274,6 +275,14 @@ def test_a_second_look_renders_what_it_is_told_from_the_resident_mesh(
     assert {i: row[0][0, 0, 0] for i, row in second.tiles.items()} == \
         {1: 1, 3: 3, 4: 4, 5: 5}
     assert second.geo_scores is None
+    assert log.count(("load", "a")) == 1
+
+
+def test_a_second_look_reloads_a_mesh_that_is_no_longer_resident(
+        monkeypatch, trap_exit):
+    _, log = looks(monkeypatch,
+                   [PoseRenderTask(Path("/c/a.stl"), 0, candidates=(1, 3))],
+                   [0.0] * 6)
     assert log.count(("load", "a")) == 1
 
 
